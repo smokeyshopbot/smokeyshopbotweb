@@ -17,6 +17,23 @@ logger = logging.getLogger(__name__)
 CALLBACK_PREFIX = "channel_gate:"
 
 
+async def _require_private_chat(update):
+    """Stop public-chat interactions before any private flow or database work.
+
+    ChatMemberHandler processes membership events separately. Do not send or
+    edit a group message, or DM a user merely because they joined a group.
+    """
+    if getattr(getattr(update, 'effective_chat', None), 'type', None) == 'private':
+        return
+    query = getattr(update, 'callback_query', None)
+    if query:
+        try:
+            await query.answer()
+        except TelegramError:
+            pass  # An expired public button must still stop here.
+    raise ApplicationHandlerStop
+
+
 async def _language(update, saved_user, enabled):
     value = saved_user.get("language") or saved_user.get("language_code") or update.effective_user.language_code
     lang = normalize_lang(str(value or "en").replace("_", "-").split("-", 1)[0])
@@ -34,6 +51,7 @@ def _keyboard(settings, lang, enabled, unavailable=False):
 
 
 async def _show_prompt(update, context, text, markup=None):
+    await _require_private_chat(update)
     query = update.callback_query
     if query and query.message:
         try:
@@ -169,6 +187,7 @@ async def start_membership_cache_refresh(application):
 
 
 async def require_channel_membership(update, context):
+    await _require_private_chat(update)
     user = update.effective_user
     if not user or user.is_bot:
         return
@@ -230,6 +249,7 @@ async def require_channel_membership(update, context):
 
 async def handle_channel_gate_action(update, context):
     """Runs only after the membership and maintenance guards have allowed access."""
+    await _require_private_chat(update)
     query = update.callback_query
     enabled = await db.get_enabled_languages()
     data = str(query.data or "")
