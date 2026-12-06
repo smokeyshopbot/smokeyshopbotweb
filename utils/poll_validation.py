@@ -21,7 +21,7 @@ def validate_poll(question, options, multiple=False, *, max_option_length=100):
 
 
 def audience_query(audience):
-    query = {"blocked": {"$ne": True}}
+    query = {"blocked": {"$ne": True}, 'account_type': {'$ne': 'email'}}
     language = audience.get("language", "all")
     if language not in {"all", "en", "es"}:
         raise ValueError("Choose All, English, or Spanish.")

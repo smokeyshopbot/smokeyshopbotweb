@@ -3,8 +3,10 @@
 from __future__ import annotations
 from datetime import datetime, timezone
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.helpers import escape_markdown
 from utils.messages import compact_blank_lines, md_code
 from utils.i18n import tr
+from utils.wallet_records import label as activity_label
 
 WALLET_HISTORY_PAGE_SIZE = 10
 
@@ -59,6 +61,12 @@ def status_label(status: str, lang: str = "en") -> str:
 
 
 def amount_text(log: dict) -> str:
+    if log.get("delta") is not None:
+        value = float(log['delta'])
+        number = f'{abs(value):.6f}'.rstrip('0').rstrip('.')
+        if '.' not in number: number += '.00'
+        elif len(number.split('.')[1]) < 2: number += '0'
+        return ('+' if value >= 0 else '-') + number + ' ' + str(log.get('currency','')).upper()
     currency = (log.get("currency") or "").lower()
     method = (log.get("method") or "").lower()
     load_amount = float(log.get("load_amount") or 0)
@@ -102,14 +110,18 @@ def format_wallet_history_text(
         method = (log.get("method") or "").lower()
         lines.extend([
             "",
-            f"{tr(lang, 'wallet_topup_id')}: {md_code(ref_id)}",
+            escape_markdown(activity_label(log, lang),version=1) if log.get('activity_kind') else tr(lang, 'wallet_topup_id'),
+            f"{tr(lang, 'order_id') if log.get('order_id') else tr(lang, 'wallet_topup_id')}: {md_code(log.get('order_id') or ref_id)}",
             f"{tr(lang, 'date_time')}: {format_dt(log.get('created_at'))}",
-            f"{tr(lang, 'payment_method')}: {tr(lang, 'coupon_method') if method == 'coupon' else method_label(method)}",
+            *([f"{tr(lang, 'payment_method')}: {tr(lang, 'coupon_method') if method == 'coupon' else method_label(method)}"] if log.get('_wallet_record') != 'movement' else []),
             f"{tr(lang, 'amount')}: {amount_text(log)}",
             f"{tr(lang, 'status')}: {status_label(log.get('status'), lang)}",
         ])
-        if log.get("admin_wallet_adjustment") and log.get("notes"):
-            lines.append(f"Note: {log.get('notes')}")
+        if log.get('wallet_balance_after') is not None:
+            balance_label = 'Saldo después' if lang == 'es' else 'Balance after'
+            lines.append(balance_label + ': ' + amount_text({'delta':log['wallet_balance_after'], 'currency':log.get('currency')} ).lstrip('+'))
+        if log.get("notes"):
+            lines.append(('Nota: ' if lang == 'es' else 'Note: ') + escape_markdown(str(log['notes']),version=1))
         lines.append("")
 
     return compact_blank_lines("\n".join(lines))
@@ -121,18 +133,19 @@ def wallet_history_keyboard(
     callback_prefix: str,
     back_callback: str | None = None,
     load_again_callback: str | None = None,
+    lang: str = "en",
 ) -> InlineKeyboardMarkup:
     total_pages = max(1, (total_count + WALLET_HISTORY_PAGE_SIZE - 1) // WALLET_HISTORY_PAGE_SIZE) if total_count else 1
     rows: list[list[InlineKeyboardButton]] = []
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(InlineKeyboardButton(tr("en", "btn_prev"), callback_data=f"{callback_prefix}:{page - 1}"))
+        nav.append(InlineKeyboardButton(tr(lang, "btn_prev"), callback_data=f"{callback_prefix}:{page - 1}"))
     if page + 1 < total_pages:
-        nav.append(InlineKeyboardButton("➡️ Next", callback_data=f"{callback_prefix}:{page + 1}"))
+        nav.append(InlineKeyboardButton("➡️ Siguiente" if lang == "es" else "➡️ Next", callback_data=f"{callback_prefix}:{page + 1}"))
     if nav:
         rows.append(nav)
     if load_again_callback:
-        rows.append([InlineKeyboardButton("➕ Top-up Again", callback_data=load_again_callback)])
+        rows.append([InlineKeyboardButton("➕ Recargar de nuevo" if lang == "es" else "➕ Top-up Again", callback_data=load_again_callback)])
     if back_callback:
-        rows.append([InlineKeyboardButton("🔙 Back", callback_data=back_callback)])
+        rows.append([InlineKeyboardButton("🔙 Volver" if lang == "es" else "🔙 Back", callback_data=back_callback)])
     return InlineKeyboardMarkup(rows)

@@ -150,7 +150,7 @@ async def cmd_wallet_history(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await update.message.reply_text(
         format_wallet_history_text(logs, page=0, total_count=total_count, lang=lang),
         parse_mode="Markdown",
-        reply_markup=wallet_history_keyboard(0, total_count, "wallethistory", back_callback="nav:wallet", load_again_callback="nav:loadwallet"),
+        reply_markup=wallet_history_keyboard(0, total_count, "wallethistory", back_callback="nav:wallet", load_again_callback="nav:loadwallet", lang=lang),
     )
 
 
@@ -177,7 +177,7 @@ async def handle_wallet_history_page(update: Update, context: ContextTypes.DEFAU
     await query.edit_message_text(
         format_wallet_history_text(logs, page=page, total_count=total_count, lang=lang),
         parse_mode="Markdown",
-        reply_markup=wallet_history_keyboard(page, total_count, "wallethistory", back_callback="nav:wallet", load_again_callback="nav:loadwallet"),
+        reply_markup=wallet_history_keyboard(page, total_count, "wallethistory", back_callback="nav:wallet", load_again_callback="nav:loadwallet", lang=lang),
     )
 
 

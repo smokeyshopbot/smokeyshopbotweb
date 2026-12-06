@@ -55,6 +55,8 @@ def _credit(kind, reference, user_id=None):
         yield collection, 'update_one', ({'_id': row['_id']}, {'$set': {'wallet_credit_state': 'review', 'wallet_credit_error': 'Invalid credit amount or currency'}}), {}
         raise WalletCreditReview('Wallet credit amount is invalid; owner review required')
     wallet_reference = ('topup-' if kind == 'topup' else 'refund-') + reference
+    if kind == 'topup' and row.get('legacy_funding_id'):
+        wallet_reference = 'website-funding:' + str(row['legacy_funding_id'])
     identifier = event_id(uid, currency, wallet_reference)
     if legacy_complete and not row.get('wallet_credit_version') and row.get(marker) != identifier:
         # Older unaudited credits cannot safely be distinguished from missing credits.
@@ -80,7 +82,7 @@ def _credit(kind, reference, user_id=None):
             'wallet_credit_state': 'review', 'wallet_credit_error': 'Wallet account is missing; verify the user before crediting'}}), {}
         raise WalletCreditReview('Wallet account is missing; owner review required')
     completed = datetime.now(timezone.utc)
-    fields = {'wallet_credit_state': 'done', 'wallet_credit_completed_at': completed}
+    fields = {'wallet_credit_state': 'done', 'wallet_credit_completed_at': completed, 'customer_notice_pending': True}
     if kind == 'topup':
         fields.update(wallet_credited_at=row.get('wallet_credited_at') or completed, status='completed')
     else:

@@ -10,6 +10,7 @@ from utils.stock_reservations import operation, _release
 from utils.wallet_events import change_wallet, change_wallet_async, event_id
 from utils.data_guard import work_guard, async_work_guard
 from utils.i18n import tr
+from utils.customer_accounts import website_only_id
 
 
 def now():
@@ -166,14 +167,15 @@ def _process(coupon, claim):
                 'method': 'coupon', 'currency': row['currency'], 'load_amount': row['amount'],
                 'expected_inr': row['amount'] if row['currency'] == 'inr' else 0,
                 'expected_usdt': row['amount'] if row['currency'] == 'usdt' else 0,
-                'status': 'completed', 'created_at': row['created_at'], 'wallet_credited_at': now(),
+                'status': 'completed', 'created_at': row['created_at'], 'wallet_credited_at': now(), 'customer_notice_pending': True,
                 'wallet_credit_state': 'done', 'wallet_credit_version': 1,
                 'wallet_event_id': event_id(uid, row['currency'], reference), 'coupon_redemption_id': rid,
                 'coupon_code': row['code']}}, upsert=True)
             text = tr(row.get('language'), 'coupon_wallet_success', code=row['code'],
                       amount=f"{row['amount']:.2f}", currency=row['currency'].upper(),
                       balance=f"{float(user.get('wallet_' + row['currency']) or 0):.2f}")
-            yield _job('coupon-receipt:' + rid, 'text', {'chat_id': uid, 'text': text})
+            if not website_only_id(uid):
+                yield _job('coupon-receipt:' + rid, 'text', {'chat_id': uid, 'text': text})
         else:
             oid = row['order_id']
             order = {key: row[key] for key in ('user_id', 'username', 'product_name', 'quantity', 'order_id',
@@ -210,7 +212,7 @@ def _process(coupon, claim):
                         'status': 'review' if review else 'pending_stock', 'error': result.get('error', 'Waiting for stock'),
                         'next_attempt_at': now() + timedelta(seconds=30)}})
                     return {**row, 'status': 'review' if review else 'pending_stock'}
-                fields = {'status': 'delivered', 'items': items, 'delivered_at': now()}
+                fields = {'status': 'delivered', 'items': items, 'delivered_at': now(), 'customer_notice_pending': True}
                 if result.get('source') == 'supplier':
                     fields.update(external_supplier_delivery=True, local_delivered_quantity=result.get('local_quantity', 0),
                                   supplier_delivered_quantity=result.get('supplier_quantity', len(items)))
@@ -230,7 +232,8 @@ def _process(coupon, claim):
             if instructions:
                 lines.extend(['', tr(lang, 'delivery_instructions_label') + ':', instructions])
             lines.extend(['', tr(lang, 'items_label') + ':', '\n\n'.join(str(item) for item in order['items'])])
-            yield _job('coupon-receipt:' + rid, 'document', {'chat_id': uid, 'filename': oid + '.txt',
+            if not website_only_id(uid):
+                yield _job('coupon-receipt:' + rid, 'document', {'chat_id': uid, 'filename': oid + '.txt',
                 'content': '\n'.join(lines) + '\n', 'caption': tr(lang, 'coupon_product_success', order_id=oid, code=row['code']),
                 'delivery_meta': {'order_id': oid, 'sent_by': 'coupon', 'resent': False}})
         yield operation('coupon_redemptions', 'update_one', {'_id': rid, 'lock_token': token}, {'$set': {

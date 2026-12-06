@@ -19,6 +19,7 @@ Why multiple sources?
 from __future__ import annotations
 
 import logging
+from contextvars import ContextVar
 import re
 import time
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ from config import (
 )
 
 logger = logging.getLogger(__name__)
+_auto_constraints = ContextVar('usdt_auto_constraints', default=(frozenset(), None))
 
 TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
@@ -181,6 +183,17 @@ async def check_usdt_received(
 
 
 async def check_usdt_received_detailed(
+    expected_amount, lookback=LOOKBACK_SECONDS, *, wallet_address=None, network=None,
+    exclude_hashes=None, min_timestamp=None,
+) -> UsdtCheckResult:
+    token = _auto_constraints.set((frozenset(str(value).lower() for value in (exclude_hashes or [])), min_timestamp))
+    try:
+        return await _check_usdt_received_detailed(expected_amount, lookback, wallet_address=wallet_address, network=network)
+    finally:
+        _auto_constraints.reset(token)
+
+
+async def _check_usdt_received_detailed(
     expected_amount: float | str | Decimal,
     lookback: int = LOOKBACK_SECONDS,
     *,
@@ -481,10 +494,15 @@ async def _scan_rpc_logs_in_chunks(
 
         # Newest block chunk first; inside the chunk, reverse logs so newest first.
         for log in reversed(logs):
+            excluded, minimum = _auto_constraints.get()
+            if str(log.get('transactionHash') or '').lower() in excluded: continue
             raw_value = log.get("data", "0x0")
             value = _raw_token_value_to_decimal(raw_value, cfg.decimals)
             match = _amount_match_details(value, expected) if value is not None else None
             if match is not None:
+                if minimum is not None:
+                    timestamp = await _receipt_block_timestamp(rpc_url, log.get('blockNumber'))
+                    if timestamp is None or timestamp < int(minimum): continue
                 log_block = _parse_int(log.get("blockNumber"))
                 confirmations = (latest_block - log_block + 1) if log_block is not None else 0
                 if confirmations < cfg.required_confirmations:
@@ -644,10 +662,13 @@ async def _rpc_call(rpc_url: str, method: str, params: list[Any]) -> Any:
 
 def _match_api_transfer(cfg: UsdtNetworkConfig, transfers: list[dict], expected: Decimal, lookback: int, wallet_address: str) -> dict | None:
     cutoff = int(time.time()) - lookback
+    excluded, minimum = _auto_constraints.get()
+    if minimum is not None: cutoff = max(cutoff, int(minimum))
     wallet = wallet_address.lower()
     contract = cfg.contract.lower()
 
     for tx in transfers:
+        if str(tx.get('hash') or tx.get('txhash') or '').lower() in excluded: continue
         try:
             if int(tx.get("timeStamp", "0") or 0) < cutoff:
                 continue

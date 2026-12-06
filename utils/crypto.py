@@ -9,7 +9,8 @@ pending payments still remain unique for exact matching.
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
 import random
 
-from database import get_all_pending_unique_usdt_payments
+from database import get_all_pending_unique_usdt_payments, get_db
+from utils.payment_amount_slots import claim_async
 
 USDT_PAYMENT_QUANT = Decimal("0.001")
 USDT_CENT_QUANT = Decimal("0.01")
@@ -63,7 +64,7 @@ async def generate_unique_usdt_amount(base_amount: float) -> float:
 
     for suffix in suffixes:
         candidate = _payment_amount(base_cent + (USDT_PAYMENT_QUANT * suffix))
-        if candidate not in existing_amounts:
+        if candidate not in existing_amounts and await claim_async(get_db(), candidate):
             return float(candidate)
 
     raise UniqueUsdtAmountUnavailable(

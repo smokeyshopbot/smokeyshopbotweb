@@ -12,6 +12,7 @@ from telegram import Update
 
 import database as db
 from utils.i18n import tr
+from utils.customer_accounts import website_only_id
 from config import (
     SUPPORT_USERNAMES, PAYMENT_TIMEOUT_MINUTES, PAYMENT_REMINDER_MINUTES, USDT_VERIFY_INTERVAL, LOW_STOCK_ALERT_THRESHOLD,
     BEP20_REQUIRED_CONFIRMATIONS, POLYGON_REQUIRED_CONFIRMATIONS, USDT_MANUAL_VERIFY_DELAY_MINUTES, is_admin_id,
@@ -311,7 +312,7 @@ def _format_payment_time_left(seconds_left: int | float) -> str:
 
 def _payment_expire_at(pending):
     import time as _time
-    deadline = pending.get("stock_reservation_expires_at")
+    deadline = pending.get("stock_reservation_expires_at") or pending.get("expires_at")
     if deadline:
         if deadline.tzinfo is None: deadline = deadline.replace(tzinfo=timezone.utc)
         return deadline.timestamp()
@@ -1306,6 +1307,7 @@ def _is_admin_created_order(order: dict | None) -> bool:
 
 
 async def _send_pending_stock_notice(bot, user_id: int, order: dict, *, queued: bool = False):
+    if website_only_id(user_id): return
     order_id = str(order.get("order_id", "N/A") or "N/A")
     try:
         if not await db.claim_pending_stock_notice(order_id):
@@ -1476,6 +1478,7 @@ async def _send_delivery_txt_file(bot, user_id: int, order: dict, items: list[st
         logger.exception("Could not send delivery txt file for order=%s", order.get("order_id"))
 
 async def _send_order_items(bot, user_id: int, order: dict, items: list[str], *, from_pending: bool = False):
+    if website_only_id(user_id): return
     """Deliver purchased stock as one TXT file only."""
     lang = await _lang_for_user(user_id)
     if not items:
@@ -1816,6 +1819,7 @@ async def process_pending_stock_orders(bot, product_name: str, *, limit: int = 1
     }
 
 async def _send_wallet_load_status(bot, user_id: int, pending: dict, *, already: bool = False):
+    if website_only_id(user_id): return
     lang = pending.get("language") or await _lang_for_user(user_id)
     currency = pending.get("currency", "inr")
     load_amount = float(pending.get("load_amount", 0.0) or 0.0)
@@ -1985,6 +1989,7 @@ async def _payment_notice_worker(context_or_application, ref_id: str):
 
 
 async def _send_payment_reminder(bot, pending: dict):
+    if pending.get('website_payment'): return
     if await db.is_maintenance_mode():
         return
     user_id = int(pending.get("user_id", 0) or 0)
@@ -2080,7 +2085,7 @@ async def _expire_overdue_waiting_payments_with_notice(application) -> int:
             created_at = float(pending.get("created_at") or now)
         except (TypeError, ValueError):
             created_at = now
-        deadline = _payment_expire_at(pending) if pending.get("stock_reservation_expires_at") else created_at + timeout_seconds
+        deadline = _payment_expire_at(pending) if pending.get("stock_reservation_expires_at") or pending.get("expires_at") else created_at + timeout_seconds
         if now < deadline:
             continue
         await _expire_payment_session(application.bot, str(ref_id))
@@ -2235,6 +2240,7 @@ async def _scan_waiting_usdt_payments(application):
     rows = await db.get_all_pending_usdt()
     if not rows:
         return
+    used_hashes = await db.get_used_usdt_transaction_hashes(since=min(float(row.get("created_at") or 0) for row in rows))
 
     import time as _time
     now = _time.time()
@@ -2255,7 +2261,8 @@ async def _scan_waiting_usdt_payments(application):
         try:
             network = _usdt_network_for_pending(pending)
             wallet = await _get_usdt_wallet_for_pending(pending)
-            result = await check_usdt_received_detailed(float(unique_usdt), wallet_address=wallet, network=network)
+            result = await check_usdt_received_detailed(float(unique_usdt), wallet_address=wallet, network=network,
+                exclude_hashes=used_hashes, min_timestamp=int(pending.get('created_at') or 0))
         except Exception as exc:
             logger.exception("Global BEP20 check crashed ref=%s: %s", ref_id, exc)
             continue
