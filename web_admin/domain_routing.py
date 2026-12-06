@@ -57,5 +57,5 @@ def validate_settings(settings):
 
 def routing_settings(db):
     doc = db.settings.find_one({"key": "secret_settings"},
-                               {"value." + key: 1 for key in ROUTING_KEYS}) or {}
+                               {"value." + key: 1 for key in ROUTING_KEYS | {'customer_site_enabled', 'customer_site_url'}}) or {}
     return doc.get("value") or {}

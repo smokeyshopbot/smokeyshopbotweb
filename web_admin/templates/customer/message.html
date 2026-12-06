@@ -1,0 +1,8 @@
+{% extends 'customer/base.html' %}
+{% block content %}<section class="panel centered"><h1>{{ title }}</h1><p>{{ message }}</p>
+{% if retry %}<form method="post" action="{{ url_for('customer.buy', product_id=retry_product) }}">
+<input type="hidden" name="csrf_token" value="{{ csrf }}">
+{% for key in ['checkout_token', 'quantity', 'currency', 'payment_method', 'expected_price'] %}<input type="hidden" name="{{ key }}" value="{{ retry.get(key, '') }}">{% endfor %}
+<button class="button">{{ ct('Check this purchase again →') }}</button></form>
+{% else %}<a class="button outline" href="{{ back or url_for('customer.index') }}">{{ ct('Back to shop') }} →</a>{% endif %}
+</section>{% endblock %}

@@ -341,16 +341,16 @@
 </section>
 
 <section class="panel" id="wallet-logs">
-  <h2>Wallet top-up logs</h2>
+  <h2>Wallet history</h2>
   {% if logs %}
   <p class="muted">Showing {{ ((wallet_page - 1) * user_detail_page_size) + 1 }}–{{ ((wallet_page - 1) * user_detail_page_size) + (logs|length) }} of {{ wallet_logs_total }} wallet log(s).</p>
   <div class="table-wrap"><table class="payments-log-table"><thead><tr><th>Ref</th><th>Date</th><th>Method</th><th>Amount</th><th class="center-cell status-col">Status</th></tr></thead><tbody>
   {% for log in logs %}
     <tr id="wallet-log-{{ log.ref_id }}">
-      <td>{{ log.ref_id }}{% if log.admin_wallet_adjustment and log.notes %}<br><small class="muted">{{ log.notes }}</small>{% endif %}</td>
+      <td>{% if log.order_id %}<a href="{{ url_for('order_detail',order_id=log.order_id) }}">{{ log.activity_label }}</a>{% else %}{{ log.activity_label }}{% endif %}<br><small>{{ log.ref_id }}</small>{% if log.notes %}<br><small class="muted">{{ log.notes }}</small>{% endif %}</td>
       <td>{{ fmt_dt(log.created_at) }}</td>
       <td>{{ method_label(log.method) }}</td>
-      <td class="money-cell"><span class="money-text">{% if log.admin_wallet_action == 'remove' %}-{% elif log.admin_wallet_action == 'add' %}+{% endif %}{% if log.currency == 'inr' or log.method == 'upi' %}{{ money_inr(log.load_amount or log.expected_inr) }}{% else %}{{ money_usdt(log.load_amount or log.expected_usdt) }}{% endif %}</span></td>
+      <td class="money-cell"><span class="money-text">{% if log.delta is not none %}{{ '-' if log.delta < 0 else '+' }}{{ wallet_activity_amount_text(log.currency, log.delta|abs) }}{% elif log.currency == 'inr' or log.method == 'upi' %}{{ money_inr(log.load_amount or log.expected_inr) }}{% else %}{{ money_usdt_price(log.load_amount or log.expected_usdt) }}{% endif %}</span></td>
       <td class="center-cell status-cell"><span class="{{ payment_status_badge_class(log.status) }}">{{ payment_status_label(log.status) }}</span></td>
     </tr>
   {% endfor %}

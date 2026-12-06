@@ -12,6 +12,10 @@ from utils.stock_reservations import release_stock
 def now(): return datetime.now(timezone.utc)
 
 
+def order_currency(order):
+    return 'inr' if order.get('website_purchase') and order.get('wallet_currency') == 'inr' else 'usdt'
+
+
 def _event(db, user, identifier):
     return db.wallet_ledger.find_one({'_id': identifier}) or (user.get('wallet_outbox') or {}).get(identifier)
 
@@ -30,10 +34,11 @@ def _review(db, shop, order, reason):
 
 def _failed(db, shop, order, user, *, charged, reason):
     oid, uid = order['order_id'], order['user_id']
-    amount = float(order['amount_usdt'])
-    refund_id = event_id(uid, 'usdt', 'api-refund-' + oid)
+    currency = order_currency(order)
+    amount = float(order['amount_' + currency])
+    refund_id = event_id(uid, currency, 'api-refund-' + oid)
     if charged:
-        updated = change_wallet(db, uid, 'usdt', amount, reference='api-refund-' + oid, source='api_refund',
+        updated = change_wallet(db, uid, currency, amount, reference='api-refund-' + oid, source='api_refund',
             extra={'$unset': {'api_wallet_debits.' + oid: ''}})
         if not updated:
             raise RuntimeError('Wallet recovery is temporarily unavailable')
@@ -42,7 +47,7 @@ def _failed(db, shop, order, user, *, charged, reason):
         'message': 'Interrupted purchase refunded. Submit a new client_order_id to place another order.' if charged else
                    'Purchase interrupted before charging. Submit a new client_order_id to place another order.',
         'retryable': False, 'retryWithNewClientOrderId': True, 'refunded': bool(charged)}
-    fields = {'status': 'failed', 'api_stage': 'rolled_back' if charged else 'rejected_before_charge',
+    fields = {'status': 'failed', 'customer_notice_pending': True, 'api_stage': 'rolled_back' if charged else 'rejected_before_charge',
         'api_recovery_state': 'resolved', 'api_recovery_reason': reason, 'api_recovered_at': now(),
         'api_error_code': response['code'], 'api_error_message': response['message'], 'failed_at': now(),
         'api_error_response': response, 'api_response_status': 409}
@@ -58,12 +63,15 @@ def _complete(db, shop, order, user, product, result, charge):
     items = list(result.get('items') or [])
     if len(items) != int(order['quantity']):
         raise ValueError('Confirmed delivery must contain exactly the ordered quantity')
-    buyer = dict(user, wallet_usdt=charge.get('after', user.get('wallet_usdt', 0))) if charge else user
+    currency = order_currency(order)
+    wallet_field = 'wallet_' + currency
+    buyer = dict(user, **{wallet_field: charge.get('after', user.get(wallet_field, 0))}) if charge else user
     product = product or {'name': order['product_name'], 'api_product_id': order.get('api_product_id')}
-    response = shop.build_buyer_purchase_response(db, order, buyer, product, items)
-    fields = {'status': 'delivered', 'api_stage': 'complete', 'items': items, 'delivered_at': now(),
+    response = ({'success': True, 'orderCode': order['order_id']} if order.get('website_purchase') else
+                shop.build_buyer_purchase_response(db, order, buyer, product, items))
+    fields = {'status': 'delivered', 'customer_notice_pending': True, 'api_stage': 'complete', 'items': items, 'delivered_at': now(),
         'payment_verified_at': now(), 'api_purchase_response': response, 'api_response_status': 200,
-        'api_balance_after': buyer['wallet_usdt'], 'api_receipt_status': 'pending',
+        'api_balance_after': buyer[wallet_field], 'api_receipt_status': 'not_required' if order.get('website_purchase') else 'pending',
         'api_recovery_state': 'resolved', 'api_recovered_at': now(), 'api_recovery_reason': 'Completed from saved delivery evidence'}
     if result.get('source') == 'supplier':
         fields.update(external_supplier_delivery=True, local_delivered_quantity=result.get('local_quantity', 0),
@@ -100,13 +108,14 @@ def recover_order(db, shop, order_id, *, action=None, confirmed_items=None, veri
         user = db.users.find_one({'user_id': uid})
         if not user: return _review(db, shop, order, 'The wallet account is unavailable')
         oid = order['order_id']
-        charge = _event(db, user, event_id(uid, 'usdt', 'api-purchase-' + oid))
+        currency = order_currency(order)
+        charge = _event(db, user, event_id(uid, currency, 'api-purchase-' + oid))
         debit = (user.get('api_wallet_debits') or {}).get(oid)
         charged = bool(charge or debit is not None)
-        amount = Decimal(str(order['amount_usdt']))
+        amount = Decimal(str(order['amount_' + currency]))
         if (charge and Decimal(str(charge['delta'])) != -amount) or (debit is not None and Decimal(str(debit)) != amount):
             return _review(db, shop, order, 'Wallet debit does not match the order amount')
-        refund = _event(db, user, event_id(uid, 'usdt', 'api-refund-' + oid))
+        refund = _event(db, user, event_id(uid, currency, 'api-refund-' + oid))
         if refund:
             if Decimal(str(refund['delta'])) != amount:
                 return _review(db, shop, order, 'Wallet refund does not match the order amount')

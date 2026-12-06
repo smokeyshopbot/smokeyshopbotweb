@@ -17,6 +17,9 @@ from web_admin.api_recovery import register_routes as register_api_recovery_rout
 from web_admin.api_runtime import ApiRuntime, invalidate as invalidate_api_runtime
 from web_admin.api_maintenance import status as api_status, register_routes as register_api_maintenance_routes
 from web_admin.promotions import register_promotions
+from web_admin.customer_portal import register as register_customer_portal
+from web_admin.customer_settings import DEFAULTS as CUSTOMER_DEFAULTS, SECRETS as CUSTOMER_SECRETS, validate as validate_customer_settings
+from utils.customer_accounts import website_only_id
 from web_admin.emoji_usage import EMOJI_USAGE
 from web_admin.history_pages import page as history_page
 from web_admin.telegram_http import post as telegram_post
@@ -77,8 +80,10 @@ from utils.usdt_errors import public_usdt_error_text, extract_usdt_received_amou
 from utils.channel_gate_settings import validate_channel_settings, validate_join_settings
 from utils.data_guard import GuardedDatabase, work_guard, sync_update_unit, DatabaseWritesPaused, raw_database
 from utils.wallet_events import change_wallet, event_id
+from utils.wallet_records import page as wallet_records_page, count as wallet_records_count, label as wallet_record_label
 from utils.runtime_upgrade import remove_obsolete_state
-from utils.wallet_credits import WalletCreditReview, credit_topup, ensure_indexes as ensure_wallet_credit_indexes
+from utils.wallet_credits import WalletCreditReview, credit_refund, credit_topup, ensure_indexes as ensure_wallet_credit_indexes
+from web_admin import direct_order_refunds
 from utils.stock_reservations import reserve_stock, release_stock
 from web_admin.operations import DEFAULTS as OPERATIONS_DEFAULTS, BOOL_KEYS as OPERATIONS_BOOL_KEYS, validate_settings as validate_operations_settings, register_operations_routes, start_operations_worker
 
@@ -94,6 +99,7 @@ RESTOCK_HIGH_STOCK_THRESHOLD = RESTOCK_BIG_ADDITION_THRESHOLD  # Backwards-compa
 PAYMENT_TIMEOUT_MINUTES = int(os.getenv("PAYMENT_TIMEOUT_MINUTES", "30") or 30)
 STOCK_MANAGER_MIN_PAYOUT_USDT = 10.0
 SENSITIVE_SECRET_SETTING_KEYS = {
+    *CUSTOMER_SECRETS,
     "backup_encryption_key",
     "bot_token",
     "bscscan_api_key",
@@ -332,6 +338,7 @@ SECRET_SETTINGS_KEY = "secret_settings"
 RUNTIME_BOT_TOKEN_KEY = "telegram_bot_token"
 
 SECRET_DEFAULTS: dict[str, Any] = {
+    **CUSTOMER_DEFAULTS,
     RATE_KEY: str(BACKGROUND_MESSAGES_PER_SECOND),
     **EMOJI_DEFAULTS,
     **OPERATIONS_DEFAULTS,
@@ -860,6 +867,8 @@ def create_app() -> Flask:
     except Exception as error:
         app.logger.warning('Could not ensure browsing query indexes (%s).', type(error).__name__)
     ensure_wallet_credit_indexes(app.db)
+    app.db.orders.create_index('refund_wallet_notice_pending',
+        partialFilterExpression={'refund_wallet_notice_pending': True})
     ensure_poll_indexes(app.db)
     ensure_delivery_indexes(app.db)
     ensure_stock_subscription_indexes(app.db)
@@ -902,6 +911,7 @@ def create_app() -> Flask:
     @app.before_request
     def coordinate_database_work():
         if request.endpoint == "static" or (request.endpoint or "").startswith("buyer_api_"): return None
+        if (request.endpoint or '').startswith('customer.') and request.method in {'GET', 'HEAD'}: return None
         if request.method == "GET" and request.endpoint in {"secret_settings_form"}:
             g.read_only_backup_status = True
             return None
@@ -929,6 +939,7 @@ def create_app() -> Flask:
     @app.before_request
     def enforce_webadmin_role_access():
         endpoint = request.endpoint or ""
+        if endpoint.startswith('customer.'): return None
         if endpoint in {"static", "login_form", "login_submit"} or endpoint.startswith("buyer_api_"):
             return None
         if not _is_logged_in():
@@ -941,6 +952,7 @@ def create_app() -> Flask:
 
     @app.context_processor
     def inject_globals():
+        if (request.endpoint or '').startswith('customer.'): return {}
         sidebar_state = {
             "pending_review_count": 0,
             "pending_stock_order_count": 0,
@@ -1007,6 +1019,7 @@ def create_app() -> Flask:
             "method_label": method_label,
             "order_amount_text": order_amount_text,
             "order_refund_amount_text": order_refund_amount_text,
+            "wallet_activity_amount_text": direct_order_refunds.amount_text,
             "admin_ids": sidebar_state.get("admin_ids", []),
             "bot_token_configured": bool(sidebar_state.get("bot_token_configured")),
             "current_admin_role": current_admin_role(),
@@ -1049,6 +1062,7 @@ def create_app() -> Flask:
 
     register_routes(app)
     register_buyer_api_routes(app, sys.modules[__name__])
+    register_customer_portal(app, sys.modules[__name__])
     register_api_recovery_routes(app, sys.modules[__name__])
     register_api_maintenance_routes(app, sys.modules[__name__])
     register_poll_routes(app, login_required, owner_required, csrf_required, log_admin_action, shop=sys.modules[__name__])
@@ -2061,6 +2075,10 @@ def register_routes(app: Flask) -> None:
             flash("Use Save domain settings or Save admin path with owner verification to change routing.", "error")
             return redirect(url_for("secret_settings_form") + "#secret-security")
         settings = dict(existing)
+        if request.form.get('customer_settings_present') == '1':
+            for key, default in CUSTOMER_DEFAULTS.items():
+                if key in CUSTOMER_SECRETS: continue
+                settings[key] = ('1' if request.form.get(key) == '1' else '0') if key.endswith('_enabled') else request.form.get(key, str(existing.get(key, default))).strip()
         settings[RATE_KEY] = request.form.get(RATE_KEY, str(existing.get(RATE_KEY, BACKGROUND_MESSAGES_PER_SECOND))).strip()
         enabled_languages = ["en"]
         if request.form.get("spanish_enabled") == "1":
@@ -2106,6 +2124,10 @@ def register_routes(app: Flask) -> None:
         if new_password.strip():
             settings["admin_panel_password_hash"] = generate_password_hash(new_password.strip())
         validation_errors = []
+        try:
+            settings.update(validate_customer_settings(settings))
+        except ValueError as error:
+            validation_errors.append(str(error))
         if join_form_error:
             validation_errors.append(join_form_error)
         try:
@@ -2729,7 +2751,7 @@ def register_routes(app: Flask) -> None:
         note = (request.form.get("note") or "").strip()
         app.db.replacement_reports.update_one(
             {"_id": report["_id"]},
-            {"$set": {"status": "cancelled", "cancelled_at": utcnow(), "cancelled_by": current_admin_username() or "owner", "cancel_note": note, "closed_at": utcnow(), "closed_by": current_admin_username() or "owner", "close_note": note}},
+            {"$set": {"status": "cancelled", "customer_notice_pending": True, "cancelled_at": utcnow(), "cancelled_by": current_admin_username() or "owner", "cancel_note": note, "closed_at": utcnow(), "closed_by": current_admin_username() or "owner", "close_note": note}},
         )
         notify_replacement_cancelled(int(report.get("user_id", 0) or 0), report, note)
         log_admin_action(app.db, "replacement_cancelled", f"{report.get('report_id')} note={note[:80]}")
@@ -3943,7 +3965,7 @@ def register_routes(app: Flask) -> None:
 
         orders_total = app.db.orders.count_documents(orders_query)
         replacements_total = app.db.orders.count_documents(replacements_query)
-        wallet_logs_total = app.db.pending_payments.count_documents(wallet_logs_query)
+        wallet_logs_total = wallet_records_count(app.db, user_id)
 
         orders_total_pages = max(1, math.ceil(orders_total / per_page)) if orders_total else 1
         replacements_total_pages = max(1, math.ceil(replacements_total / per_page)) if replacements_total else 1
@@ -3963,12 +3985,13 @@ def register_routes(app: Flask) -> None:
             skip=(replacements_page - 1) * per_page,
             limit=per_page,
         )
-        logs = recent_collection_rows(
-            app.db.pending_payments, wallet_logs_query,
+        logs = wallet_records_page(
+            app.db, user_id,
             skip=(wallet_page - 1) * per_page,
             limit=per_page,
         )
 
+        for row in logs: row["activity_label"] = wallet_record_label(row)
         user_language = lang_from_user(user)
         user["pricing_group"] = normalize_price_group(user.get("pricing_group"))
         products_for_send = get_products_with_availability(app.db, include_disabled=True)
@@ -4137,6 +4160,7 @@ def register_routes(app: Flask) -> None:
                 "completed_at": now,
                 "reviewed_at": now,
                 "admin_wallet_adjustment": True,
+                "customer_notice_pending": True,
                 "admin_wallet_action": normalized_action,
                 "wallet_balance_after": round(float(balance_after or 0), decimals),
                 "notes": str(note or "").strip(),
@@ -4187,7 +4211,7 @@ def register_routes(app: Flask) -> None:
         delta = amount if action == "add" else -amount
         wallet_reference = "admin-" + uuid.uuid4().hex
         updated = change_wallet(app.db, user_id, currency, delta, reference=wallet_reference,
-            source="admin_adjustment", conditions={field: {"$gte": amount}} if action == "remove" else None)
+            source="admin_adjustment", details={"notes": note}, conditions={field: {"$gte": amount}} if action == "remove" else None)
         if not updated:
             flash("Wallet changed during this request. Please try again.", "error")
             return redirect(url_for("user_detail", user_id=user_id))
@@ -5271,6 +5295,7 @@ def register_routes(app: Flask) -> None:
             "cancel_mode": mode,
             "cancel_note": note,
             "pending_stock_cancelled": True,
+            "customer_notice_pending": True,
             "refund_currency": refund_currency,
             "refund_amount": round(refund_amount, 2),
             "refund_wallet_enabled": bool(offer_wallet_credit),
@@ -5320,6 +5345,70 @@ def register_routes(app: Flask) -> None:
             flash(f"Order {ref_id} cancelled without user refund/wallet buttons." if sent else f"Order {ref_id} cancelled, but Telegram notice could not be sent.", "success" if sent else "warning")
         return redirect(url_for("order_detail", order_id=ref_id))
 
+    @app.post("/orders/<order_id>/cancel-and-credit-wallet")
+    @login_required
+    @owner_required
+    @csrf_required
+    def cancel_and_credit_wallet(order_id: str):
+        ref_id = order_id.strip().upper()
+        back = url_for("order_detail", order_id=ref_id)
+        order = app.db.orders.find_one({"order_id": ref_id})
+        if not order:
+            abort(404)
+        terms = direct_order_refunds.terms(order)
+        if not terms:
+            flash("This order cannot be cancelled and credited now. Check its delivery and refund status.", "error")
+            return redirect(back)
+        note = request.form.get("cancel_note", "").strip()[:1000]
+        if not note:
+            flash("Add a cancellation note before crediting the wallet.", "error")
+            return redirect(back)
+        currency, amount = terms
+        uid = int(order["user_id"])
+        if not app.db.users.find_one({"user_id": uid, "customer_link_locked": {"$exists": False}}, {"_id": 1}):
+            flash("The customer's wallet is unavailable. The order was not cancelled or credited.", "error")
+            return redirect(back)
+        now = utcnow()
+        actor = current_admin_username() or "owner"
+        mode = request.form.get("cancel_mode", "no_stock")
+        if mode not in {"no_stock", "customer_request", "created_by_mistake", "other"}:
+            mode = "other"
+        fields = {
+            "status": "cancelled", "cancelled_at": now, "cancelled_by": actor,
+            "cancelled_by_role": current_admin_role(), "cancel_mode": mode, "cancel_note": note,
+            "pending_stock_cancelled": True,
+            **direct_order_refunds.credit_intent(order, currency, amount, now, actor),
+        }
+        claim = app.db.orders.find_one_and_update(direct_order_refunds.claim_filter(order, currency),
+            {"$set": fields, "$unset": {"delivery_lock_token": "", "delivery_lock_at": ""}},
+            return_document=ReturnDocument.AFTER)
+        if not claim:
+            flash("The order changed before cancellation. Refresh its delivery and refund status.", "warning")
+            return redirect(back)
+        log_admin_action(app.db, "pending_stock_direct_wallet_refund", f"{ref_id} amount={amount} {currency.upper()} by={actor}")
+        try:
+            release_stock(app.db, ref_id, claim["product_name"])
+            delete_payment_message(app.db, ref_id)
+        except Exception:
+            app.logger.exception("Stock/payment cleanup interrupted for cancelled order %s", ref_id)
+        try:
+            credited = credit_refund(app.db, ref_id, uid) or app.db.orders.find_one({"_id": claim["_id"]})
+        except WalletCreditReview:
+            flash(f"Order {ref_id} cancelled. The wallet credit needs review.", "warning")
+            return redirect(back)
+        except Exception:
+            app.logger.exception("Wallet refund for %s will retry through the saved credit intent", ref_id)
+            credited = None
+        if not credited or credited.get("refund_status") != "wallet_credited":
+            flash(f"Order {ref_id} cancelled. The saved wallet refund will retry automatically.", "warning")
+            return redirect(back)
+        try:
+            direct_order_refunds.queue_notice(app.db, sys.modules[__name__], credited)
+        except Exception:
+            app.logger.exception("Wallet refund notice for %s will retry", ref_id)
+        flash(f"Order {ref_id} cancelled. {direct_order_refunds.amount_text(currency, amount)} credited to the customer's wallet.", "success")
+        return redirect(back)
+
     @app.post("/orders/<order_id>/mark-refund-paid")
     @login_required
     @csrf_required
@@ -5335,6 +5424,7 @@ def register_routes(app: Flask) -> None:
             {"order_id": ref_id, "refund_status": "refund_requested"},
             {"$set": {
                 "refund_status": "refund_paid",
+                "customer_notice_pending": True,
                 "refund_paid_at": now,
                 "refund_completed_at": now,
                 "refund_paid_by": paid_by,
@@ -5360,7 +5450,9 @@ def register_routes(app: Flask) -> None:
             return redirect(url_for("orders"))
         if order.get("is_replacement"):
             return redirect(url_for("replacement_order_detail", order_id=order.get("order_id")))
-        return render_template("order_detail.html", order=order)
+        direct_refund = direct_order_refunds.terms(order) if is_owner_role() else None
+        return render_template("order_detail.html", order=order,
+            direct_refund_amount=direct_order_refunds.amount_text(*direct_refund) if direct_refund else "")
 
     @app.post("/orders/<order_id>/resend")
     @login_required
@@ -5953,9 +6045,15 @@ def register_routes(app: Flask) -> None:
             flash("This payment request is no longer active.", "error")
             return redirect(url_for("payments"))
         if action == "reject":
-            app.db.pending_payments.update_one({"ref_id": ref_id}, {"$set": {"status": "rejected", "reviewed_at": utcnow()}})
+            claimed = app.db.pending_payments.update_one({'_id': pending['_id'], 'status': current_status},
+                {'$set': {'status': 'rejected', 'reviewed_at': utcnow(), 'customer_notice_pending': True}})
+            if not claimed.modified_count:
+                flash('This payment has already been handled.', 'info')
+                return redirect(url_for('payments'))
             if pending.get("pay_type") == "order":
                 update_order_status(app.db, ref_id, "failed")
+                order = app.db.orders.find_one({'order_id': ref_id}) or {}
+                release_stock(app.db, ref_id, order.get('product_name', ''))
             send_telegram_message(int(pending.get("user_id", 0) or 0), "❌ Your payment could not be verified. Please contact support if you believe this is a mistake.")
             log_admin_action(app.db, "payment_rejected", ref_id)
             flash(f"Payment {ref_id} rejected.", "success")
@@ -5977,7 +6075,14 @@ def register_routes(app: Flask) -> None:
                 "usdt_txn_hash_key": _make_usdt_tx_hash_key(network, txn_hash),
                 "usdt_network": _normalize_usdt_network_key(network),
             })
-        app.db.pending_payments.update_one({"ref_id": ref_id}, {"$set": update_fields})
+        try:
+            claimed = app.db.pending_payments.update_one({'_id': pending['_id'], 'status': current_status}, {'$set': update_fields})
+        except DuplicateKeyError:
+            flash('This transaction has already been used.', 'error')
+            return redirect(url_for('payments'))
+        if not claimed.modified_count:
+            flash('This payment has already been handled.', 'info')
+            return redirect(url_for('payments'))
         if pending.get("pay_type") == "order":
             complete_order(app.db, int(pending.get("user_id", 0) or 0), ref_id)
         else:
@@ -8845,6 +8950,7 @@ def send_replacement_from_stock(db, report: dict, sent_by: str = "owner", admin_
             "replacement_items": replacement_items,
             "replacement_order_id": order["order_id"],
             "replacement_sent_at": now,
+            "customer_notice_pending": True,
             "replacement_sent_by": sent_by or "owner",
             "replacement_admin_note": str(admin_note or report.get("replacement_admin_note") or "").strip()[:1000],
         }, "$unset": {
@@ -9290,9 +9396,11 @@ def expire_stale_unpaid_payments_and_orders(db) -> dict[str, int]:
 
     waiting_payments = list(db.pending_payments.find(
         {"status": "waiting", "stock_reservation_expires_at": {"$exists": False}},
-        {"ref_id": 1, "pay_type": 1, "created_at": 1, "stock_reservation_expires_at": 1},
+        {"ref_id": 1, "pay_type": 1, "created_at": 1, "stock_reservation_expires_at": 1, "expires_at": 1},
     ))
-    stale_payments = [p for p in waiting_payments if (_created_at_ts(p.get("created_at")) or time.time()) < cutoff_ts]
+    stale_payments = [p for p in waiting_payments if (
+        (_created_at_ts(p.get("expires_at")) or float("inf")) < time.time() if p.get("expires_at")
+        else (_created_at_ts(p.get("created_at")) or time.time()) < cutoff_ts)]
     stale_refs = [str(p.get("ref_id") or "") for p in stale_payments if p.get("ref_id")]
     if stale_refs:
         payment_update = db.pending_payments.update_many(
@@ -10531,7 +10639,8 @@ def complete_order(db, user_id: int, ref_id: str) -> None:
     delivery_token = order.get("delivery_lock_token")
     product_name = order.get("product_name", "")
     quantity = int(order.get("quantity", 1) or 1)
-    if order.get("status") != "pending_stock" and has_pending_stock_ahead(db, product_name, order.get("created_at"), order.get("order_id")):
+    if (order.get("status") != "pending_stock" and int(order.get("stock_reserved_quantity") or 0) < quantity
+            and has_pending_stock_ahead(db, product_name, order.get("created_at"), order.get("order_id"))):
         mark_order_pending_stock(db, ref_id, delivery_token=delivery_token)
         order["status"] = "pending_stock"
         delete_payment_message(db, ref_id)
@@ -10705,6 +10814,8 @@ def update_order_status(
             ]
 
     update: dict[str, Any] = {"$set": {"status": status}}
+    if status in {"delivered", "pending_stock"}:
+        update["$set"]["customer_notice_pending"] = True
     if items is not None:
         update["$set"]["items"] = items
     if status == "delivered":
@@ -11463,6 +11574,8 @@ def send_telegram_message_status(
 ) -> dict:
     if not chat_id:
         return {"ok": False, "blocked": False, "error": "Missing chat ID"}
+    if website_only_id(chat_id):
+        return {'ok': False, 'blocked': False, 'error': 'Email-only customer; no Telegram destination.'}
     payload = {"chat_id": int(chat_id), "text": text, "parse_mode": parse_mode, "reply_markup": reply_markup,
         "notification": {"notification_type": notification_type,
             "notification_batch_id": notification_batch_id or new_notification_batch_id(notification_type or "message"),
@@ -11480,6 +11593,8 @@ def _send_telegram_message_now(chat_id, text, parse_mode=None, reply_markup=None
 
 
 def _telegram_http_result(method, payload, files=None):
+    if website_only_id(payload.get('chat_id')):
+        return {'ok': False, 'blocked': False, 'error': 'Email-only customer; no Telegram destination.'}
     settings = getattr(g, "delivery_secret_settings", None)
     if settings is None:
         settings = get_secret_settings()
@@ -11528,6 +11643,14 @@ def send_telegram_document(chat_id: int, filename: str, content: str, caption: s
                            *, order_id: str = "", sent_by: str = "webadmin", resent: bool = False) -> dict | bool:
     if not chat_id:
         return False
+    if website_only_id(chat_id):
+        customer = current_app.db.users.find_one({'user_id': int(chat_id), 'blocked': {'$ne': True},
+            'customer_link_locked': {'$exists': False}}, {'_id': 1})
+        if not customer or not current_app.db.customer_accounts.find_one({'user_id': int(chat_id)}, {'_id': 1}):
+            return False
+        if order_id:
+            current_app.db.orders.update_one({'order_id': order_id}, {'$set': {'customer_delivery_channel': 'website'}})
+        return {'website_available': True}
     payload = {"chat_id": int(chat_id), "filename": filename, "content": content, "caption": caption}
     if order_id:
         payload["delivery_meta"] = {"order_id": order_id, "sent_by": sent_by, "resent": resent}
@@ -11747,6 +11870,8 @@ def order_refund_currency_amount(order: dict | None) -> tuple[str, float]:
 
 
 def order_refund_amount_text(order: dict | None) -> str:
+    if order and order.get("refund_wallet_initiated_by"):
+        return direct_order_refunds.amount_text(order["refund_currency"], order["refund_amount"])
     currency, amount = order_refund_currency_amount(order)
     if currency == "inr":
         return money_inr(amount)
@@ -12182,6 +12307,7 @@ def status_label(status: str | None) -> str:
         "waiting_user_choice": "Awaiting Refund Choice",
         "refund_requested": "Refund Requested",
         "wallet_credited": "Wallet Credited",
+        "wallet_credit_pending": "Wallet Credit Pending",
         "refund_paid": "Refund Paid",
     }.get((status or "unknown").lower(), str(status or "unknown").replace("_", " ").title())
 
@@ -12190,7 +12316,7 @@ def status_badge_class(status: str | None) -> str:
     status_key = (status or "unknown").lower()
     if status_key in {"delivered", "confirmed", "completed", "approved", "wallet_credited", "refund_paid"}:
         return "status-badge status-green"
-    if status_key in {"pending", "pending_stock", "coupon_processing", "needs_review", "waiting", "upi_submitted", "binance_submitted", "usdt_manual_submitted", "awaiting_refund_choice", "waiting_user_choice", "refund_requested"}:
+    if status_key in {"pending", "pending_stock", "coupon_processing", "needs_review", "waiting", "upi_submitted", "binance_submitted", "usdt_manual_submitted", "awaiting_refund_choice", "waiting_user_choice", "wallet_credit_pending", "refund_requested"}:
         return "status-badge status-yellow"
     if status_key in {"failed", "expired", "rejected", "blocked", "revoked", "cancelled"}:
         return "status-badge status-red"

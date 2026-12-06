@@ -22,11 +22,11 @@ def validate(settings):
     result['required_channel_cache_seconds'] = str(ttl)
     group = result['group_notifications_chat_id']
     if group and not re.fullmatch(r'(?:@[A-Za-z][A-Za-z0-9_]{4,31}|-[1-9][0-9]{0,19})', group):
-        raise ValueError('Group announcements require a numeric group ID or a public @group username.')
+        raise ValueError('Announcements require a numeric group/channel ID or a public @username.')
     if result['group_notifications_enabled'] == '1' and not group:
-        raise ValueError('Enter an announcement group before enabling group notifications.')
+        raise ValueError('Enter an announcement group/channel before enabling announcements.')
     if result['group_notifications_language'] not in {'en', 'es'}:
-        raise ValueError('Choose English or Spanish for group announcements.')
+        raise ValueError('Choose English or Spanish for announcements.')
     if result['group_notifications_join_url']:
         from utils.channel_gate_settings import validate_channel_settings
         checked = validate_channel_settings(False, group if group.startswith('@') else '', result['group_notifications_join_url'])

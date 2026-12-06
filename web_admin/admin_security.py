@@ -85,6 +85,19 @@ class AdminPathMiddleware:
                     status=429, mimetype='application/json', headers={'Retry-After': str(delay), 'Cache-Control': 'no-store'})(environ, start_response)
         try:
             settings = routing_settings(self.db)
+            is_customer = path == '/shop' or path.startswith('/shop/')
+            customer_host = origin_hostname(settings['customer_site_url']) if settings.get('customer_site_url') else None
+            actual_host = hostname(environ.get('HTTP_HOST'))
+            if is_customer:
+                if settings.get('customer_site_enabled') != '1' or actual_host != customer_host:
+                    return Response('Not found', status=404)(environ, start_response)
+                return self.application(environ, start_response)
+            if settings.get('customer_site_enabled') == '1' and actual_host == customer_host and not is_api:
+                if path == '/':
+                    return Response(status=302, headers={'Location': '/shop/', 'Cache-Control': 'no-store'})(environ, start_response)
+                admin_origin = settings.get('admin_panel_url')
+                if admin_origin and origin_hostname(admin_origin) != actual_host:
+                    return Response('Not found', status=404)(environ, start_response)
             if os.getenv(RECOVERY_ENV, "").strip() != "1" and settings.get("domain_separation_enabled", "0") != "0":
                 domains = validate_domains(settings)
                 actual_host = hostname(environ.get("HTTP_HOST"))
@@ -238,7 +251,7 @@ def install(app, shop):
 
     @app.before_request
     def validate_admin_factor_session():
-        if (request.endpoint or "").startswith("buyer_api_") or request.endpoint == "static":
+        if (request.endpoint or "").startswith(("buyer_api_", 'customer.')) or request.endpoint == "static":
             return
         if not session.get("admin_logged_in"):
             return
@@ -266,7 +279,7 @@ def install(app, shop):
     @app.after_request
     def private_admin_responses(response):
         request.environ['shop.endpoint'] = request.endpoint or 'unknown'
-        if not (request.endpoint or "").startswith("buyer_api_"):
+        if not (request.endpoint or "").startswith(("buyer_api_", 'customer.')):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Referrer-Policy"] = "no-referrer"
             response.headers["X-Frame-Options"] = "DENY"
@@ -524,6 +537,8 @@ def install(app, shop):
     def admin_path_submit():
         try:
             new_path = normalize_path(request.form.get("admin_panel_path"))
+            if new_path == '/shop' and routing_settings(app.db).get('customer_site_enabled') == '1':
+                raise ValueError('/shop is reserved for the customer website. Choose a different private admin path.')
         except ValueError as error:
             flash(str(error), "error")
             return redirect(url_for("secret_settings_form") + "#secret-security")

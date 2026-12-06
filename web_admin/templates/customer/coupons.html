@@ -1,0 +1,7 @@
+{% extends 'customer/base.html' %}{% block content %}
+<section class="panel centered"><h1>{{ ct('Redeem coupon') }}</h1>
+<p>{{ ct('Use the same coupons as the bot. Product rewards appear in Orders; wallet rewards appear in Wallet history.') }}</p>
+<form method="post" action="{{ url_for('customer.coupon_redeem') }}"><input type="hidden" name="csrf_token" value="{{ csrf }}">
+<label>{{ ct('Coupon code') }}<input name="code" minlength="8" maxlength="64" required autocomplete="off" spellcheck="false"></label>
+<button class="button full">{{ ct('Redeem coupon') }}</button></form></section>
+{% endblock %}

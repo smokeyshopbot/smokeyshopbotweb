@@ -171,6 +171,20 @@
     </label>
     <button type="submit" class="danger">Cancel pending order</button>
   </form>
+  {% if direct_refund_amount %}
+  <hr>
+  <h3>Credit the wallet on the customer's behalf</h3>
+  <p>Cancel this order and credit <strong>{{ direct_refund_amount }}</strong> immediately. The customer does not need to choose a refund option.</p>
+  <form method="post" action="{{ url_for('cancel_and_credit_wallet', order_id=order.order_id) }}" class="stack-form"
+        data-confirm-order-action data-order-action="cancel_and_credit_wallet" data-order-ref="{{ order.order_id }}"
+        data-refund-amount="{{ direct_refund_amount }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label>Cancellation note
+      <textarea name="cancel_note" rows="2" maxlength="1000" required placeholder="Example: Out of stock — refunded to wallet"></textarea>
+    </label>
+    <button type="submit" class="danger">Cancel and credit wallet now</button>
+  </form>
+  {% endif %}
 </section>
 {% endif %}
 {% if order.get('pending_stock_cancelled') or order.get('refund_status') %}
@@ -198,7 +212,13 @@
       <button type="submit" class="primary">Mark refund paid</button>
     </form>
   {% elif order.refund_status == 'wallet_credited' %}
-    <p class="success-text">This amount was automatically credited to the user's wallet at {{ fmt_dt(order.refund_wallet_credited_at) }}.</p>
+    <p class="success-text">This amount was credited to the user's wallet at {{ fmt_dt(order.refund_wallet_credited_at) }}{% if order.refund_wallet_initiated_by %}, initiated by {{ order.refund_wallet_initiated_by }}{% endif %}.</p>
+  {% elif order.refund_status == 'wallet_credit_pending' and order.refund_wallet_initiated_by %}
+    {% if order.wallet_credit_state == 'review' %}
+      <p class="muted">This wallet credit needs review. Check the order's wallet history before making any manual adjustment.</p>
+    {% else %}
+      <p class="muted">The saved wallet credit is processing. If interrupted, it will retry automatically.</p>
+    {% endif %}
   {% elif order.refund_status == 'waiting_user_choice' %}
     <p class="muted">Waiting for the user to choose wallet credit or external refund in the bot.</p>
   {% elif order.refund_status == 'refund_paid' %}

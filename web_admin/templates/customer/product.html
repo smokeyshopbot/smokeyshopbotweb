@@ -1,0 +1,25 @@
+{% extends 'customer/base.html' %}
+{% block title %}{{ product.name }} · {{ site.customer_site_name }}{% endblock %}
+{% block content %}
+<a class="back-link" href="{{ url_for('customer.index') }}">← {{ ct('Back to shop') }}</a>
+<div class="product-layout"><section class="product-info"><span class="service-mark large tone-1">{{ product.name[:2]|upper }}</span><span class="eyebrow">{{ ct('YOUR NEXT ESSENTIAL') }}</span><h1>{{ product.name }}</h1><span class="stock-badge {{ 'empty' if available < 1 }}">{{ available }} {{ ct('Available now') }}</span><h2>{{ ct('Description') }}</h2><blockquote class="description">{{ description or ct('Choose your quantity and payment method.') }}</blockquote></section>
+<aside class="checkout panel"><h2>{{ ct('Order') }}</h2>{% if account %}
+<form method="post" action="{{ url_for('customer.buy', product_id=product_id) }}" data-checkout>
+<input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="checkout_token" value="{{ checkout_token }}">
+<input type="hidden" name="expected_price" value="{{ product.price_usdt }}" data-expected-price>
+<label>{{ ct('Payment method') }}<select name="payment_method" data-currency>
+{% if product.price_usdt|default(0) > 0 %}<option value="wallet_usdt" data-currency="usdt" data-price="{{ product.price_usdt }}">USDT {{ ct('Wallet') }} · {{ money(customer.wallet_usdt) }} {{ ct('available') }}</option>{% endif %}
+{% if product.price_inr|default(0) > 0 %}<option value="wallet_inr" data-currency="inr" data-price="{{ product.price_inr }}">INR {{ ct('Wallet') }} · {{ money(customer.wallet_inr) }} {{ ct('available') }}</option>{% endif %}
+{% for method in payment_methods %}{% set unit = product.get('price_' + method.currency, 0) %}{% if unit > 0 %}<option value="{{ method.key }}" data-currency="{{ method.currency }}" data-price="{{ unit }}">{{ method.label }} · {{ ct('Automatic') if method.automatic else ct('Manual verification') }}</option>{% endif %}{% endfor %}
+</select></label>
+<label>{{ ct('Quantity') }}<input name="quantity" type="number" value="{{ product.min_order_quantity|default(1, true) }}" min="{{ product.min_order_quantity|default(1, true) }}" max="{{ product.max_order_quantity|default(100, true) }}" step="1" required data-quantity></label>
+<div class="checkout-total"><span>{{ ct('Total') }}</span><strong data-total>{{ money(product.price_usdt) }} USDT</strong></div>
+<button class="button full" {% if available < 1 %}disabled{% endif %}>{{ ct('Continue') }} →</button><p class="muted fine">{{ ct("Wallet payments deliver immediately. Other methods open payment instructions with the bot's usual payment deadline and stock hold.") }}</p></form>
+{% if available < 1 or email_watch or telegram_watch %}<section class="stock-watch"><h3>{{ ct('Stock alerts') }}</h3>
+{% if email_watch or telegram_watch %}<p>{{ ct('You are waiting for a stock alert.') }} {{ ct('Email') if email_watch else '' }}{{ ' + ' if email_watch and telegram_watch else '' }}{{ 'Telegram' if telegram_watch else '' }}</p>
+<form method="post" action="{{ url_for('customer.stock_watch',product_id=product_id) }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="action" value="unsubscribe"><button class="button outline">{{ ct('Stop stock alerts') }}</button></form>
+{% else %}<form method="post" action="{{ url_for('customer.stock_watch',product_id=product_id) }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="action" value="subscribe">
+<label>{{ ct('Notify me through') }}<select name="channels">{% if account.email %}<option value="email" {% if account.stock_notice_channels == 'email' %}selected{% endif %}>{{ ct('Email') }}</option>{% endif %}{% if account.telegram_id %}<option value="telegram" {% if account.stock_notice_channels|default('telegram') == 'telegram' %}selected{% endif %}>Telegram</option>{% endif %}{% if account.email and account.telegram_id %}<option value="both" {% if account.stock_notice_channels == 'both' %}selected{% endif %}>{{ ct('Email and Telegram') }}</option>{% endif %}</select></label>
+<button class="button outline full">{{ ct('Notify me') }}</button></form>{% endif %}<p class="muted fine">{{ ct('One alert when stock is available. This does not reserve stock. You can unsubscribe at any time.') }}</p></section>{% endif %}
+{% else %}<p>{{ ct('Connect Telegram to access your existing bot wallet and orders, or use a verified email address.') }}</p><a class="button full" href="{{ url_for('customer.login') }}">{{ ct('Sign in') }} →</a>{% endif %}</aside></div>
+{% endblock %}

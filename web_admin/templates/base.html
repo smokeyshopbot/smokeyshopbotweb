@@ -556,6 +556,7 @@
       const isTransfer = action === 'transfer';
       const isReturnStock = action === 'return_stock';
       const isCancelPendingStock = action === 'cancel_pending_stock';
+      const isCancelAndCreditWallet = action === 'cancel_and_credit_wallet';
       const isMarkRefundPaid = action === 'mark_refund_paid';
       let label = 'Confirm';
       let titleText = 'Confirm order action?';
@@ -581,6 +582,10 @@
         label = 'Cancel pending order';
         titleText = 'Cancel pending-stock order?';
         messageText = 'This will stop automatic pending-stock delivery for order ' + orderRef + '. The user will receive only the refund/wallet buttons selected on the form.';
+      } else if (isCancelAndCreditWallet) {
+        label = 'Cancel and credit wallet';
+        titleText = 'Cancel and credit the wallet now?';
+        messageText = 'Order ' + orderRef + ' will be cancelled and ' + form.dataset.refundAmount + ' will be credited to the customer’s wallet.';
       } else if (isMarkRefundPaid) {
         label = 'Mark refund paid';
         titleText = 'Mark refund paid?';
@@ -594,8 +599,9 @@
       title.textContent = titleText;
       message.textContent = messageText;
       submitButton.textContent = label;
-      submitButton.classList.toggle('danger', isExpire || isRevoke || isCancelPendingStock);
-      submitButton.classList.toggle('primary', !(isExpire || isRevoke || isCancelPendingStock));
+      const isDangerous = isExpire || isRevoke || isCancelPendingStock || isCancelAndCreditWallet;
+      submitButton.classList.toggle('danger', isDangerous);
+      submitButton.classList.toggle('primary', !isDangerous);
       if (ref) ref.textContent = orderRef;
       if (kind) kind.textContent = label;
 
@@ -606,6 +612,7 @@
 
     function requestOrderActionConfirm(form) {
       if (!form || form.dataset.confirmed === '1') return false;
+      if (!form.reportValidity()) return false;
       if (!openOrderActionConfirm(form)) {
         form.dataset.confirmed = '1';
         form.submit();

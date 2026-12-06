@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Payment Reviews{% endblock %}
 {% block content %}
-<div class="page-header"><div><h1>Payment Reviews</h1><p>Approve or reject UPI, Binance Pay and manual USDT submissions from the website.</p></div></div>
+<div class="page-header"><div><h1>Payment Reviews</h1><p>Approve or reject UPI, Binance Pay and manual USDT submissions from the bot and customer website.</p></div></div>
 <section class="panel">
   <div class="toolbar">
     <form method="get" class="search-form">
@@ -27,7 +27,7 @@
           <td><strong>{{ p.ref_id }}</strong><br><small>{{ fmt_dt(p.created_at) }}</small></td>
           {% if show_payment_user_identity %}<td><a href="{{ url_for('user_detail', user_id=p.user_id) }}">{{ telegram_user_label(p.user_id, p.username) }}</a></td>{% endif %}
           <td>{{ p.pay_type|title }}{% if p.wallet_credit_state in ['pending', 'review'] %}<br><strong>Wallet credit: {{ p.wallet_credit_state }}</strong>{% if p.wallet_credit_error %}<br><small>{{ p.wallet_credit_error }}</small>{% endif %}{% endif %}</td>
-          <td>{{ method_label(p.method) }}</td>
+          <td>{{ method_label(p.method) }}<br><small>{{ 'Website' if p.website_payment else 'Telegram' }}</small></td>
           <td>{% if p.admin_wallet_action == 'remove' %}-{% elif p.admin_wallet_action == 'add' %}+{% endif %}{% if p.method == 'upi' or p.currency == 'inr' %}{{ money_inr(p.expected_inr or p.load_amount) }}{% else %}{{ money_usdt(p.expected_usdt or p.unique_usdt or p.load_amount) }}{% endif %}</td>
           <td>
             <button type="button" class="proof-button" data-proof-target="proof-{{ loop.index }}">View proof</button>
@@ -48,9 +48,12 @@
                     {% if p.pay_type == 'order' and p.order_product_name %}<div class="proof-card"><span class="proof-label">Ordered item</span><strong>{{ p.order_product_name }}{% if p.order_quantity %} x {{ p.order_quantity }}{% endif %}</strong></div>{% endif %}
                   </div>
                   <div class="proof-detail-list">
+                    {% if p.website_payment and p.unique_usdt %}<div class="proof-detail-row"><span>Exact invoice amount</span><strong>{{ '%.3f'|format(p.unique_usdt) }} USDT</strong></div>{% endif %}
+                    {% if p.website_payer_name and not p.upi_payee_name and not p.binance_name %}<div class="proof-detail-row"><span>Payer name</span><strong>{{ p.website_payer_name }}</strong></div>{% endif %}
                     {% if p.upi_payee_name %}<div class="proof-detail-row"><span>Payer name</span><strong>{{ p.upi_payee_name }}</strong></div>{% endif %}
                     {% if p.upi_txn_id %}<div class="proof-detail-row"><span>UTR / Transaction ID</span><strong>{{ p.upi_txn_id }}</strong></div>{% endif %}
                     {% if p.binance_name %}<div class="proof-detail-row"><span>Binance name / ID</span><strong>{{ p.binance_name }}</strong></div>{% endif %}
+                    {% if p.binance_reference %}<div class="proof-detail-row"><span>Transaction reference</span><strong>{{ p.binance_reference }}</strong></div>{% endif %}
                     {% if p.binance_transaction_id %}<div class="proof-detail-row"><span>Auto Binance Tx ID</span><strong class="break-anywhere">{{ p.binance_transaction_id }}</strong></div>{% endif %}
                     {% if p.binance_payer_name %}<div class="proof-detail-row"><span>Auto Binance payer</span><strong>{{ p.binance_payer_name }}</strong></div>{% endif %}
                     {% set proof_tx_hash = tx_hash_log_tx_hash(p) %}

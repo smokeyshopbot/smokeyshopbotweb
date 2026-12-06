@@ -279,6 +279,10 @@ def service_tick(app, shop):
                 shop.expire_stale_unpaid_payments_and_orders(db)
                 app._last_background_expiry = time.monotonic()
             recover_credits(db)
+            from web_admin.direct_order_refunds import queue_pending_notices as queue_refund_notices
+            queue_refund_notices(db, shop)
+            from web_admin.customer_payments import service_tick as customer_payment_tick
+            customer_payment_tick(app, shop)
             from web_admin.promotions import process_sales, recover_coupons
             process_sales(db, shop)
             recover_coupons(db, shop)
@@ -286,6 +290,8 @@ def service_tick(app, shop):
             sweep_reservations(db)
             process_alerts(app, shop, settings)
             process_subscriptions(app, shop, settings)
+            from web_admin.customer_notifications import produce as produce_customer_notices
+            produce_customer_notices(app, shop, settings)
         state = control.find_one({"_id": "backup"}) or {}
         fingerprint = hashlib.sha256(json.dumps({key: settings[key] for key in ("backup_enabled", "backup_schedule", "backup_time", "backup_timezone", "backup_interval_hours")}, sort_keys=True).encode()).hexdigest()
         if state.get("schedule_fingerprint") != fingerprint:
@@ -315,6 +321,8 @@ def start_operations_worker(app, shop):
     if app.config.get("OPERATIONS_WORKER_STARTED"): return
     app.config["OPERATIONS_WORKER_STARTED"] = True
     atexit.register(app.api_runtime.flush_usage_safely, app.logger)
+    from web_admin.customer_notifications import start_worker as start_email_worker
+    start_email_worker(app, shop)
     def worker():
         while True:
             try:

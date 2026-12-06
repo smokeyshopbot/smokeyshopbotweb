@@ -53,7 +53,7 @@ def enqueue_bulk(db, payload):
 
 
 def _bulk_query(payload):
-    query = {"blocked": {"$ne": True}}
+    query = {"blocked": {"$ne": True}, 'account_type': {'$ne': 'email'}}
     if payload.get("exclude_ids"):
         query["user_id"] = {"$nin": payload["exclude_ids"]}
     if payload.get('api_audience'):
@@ -108,7 +108,7 @@ def _expand_bulk(app, shop, job):
             return
     cursor = int(job.get("recipient_cursor", 0))
     if payload.get("recipient_ids") is not None:
-        ids = sorted({int(uid) for uid in payload["recipient_ids"] if int(uid) > cursor})[:100]
+        ids = sorted({int(uid) for uid in payload["recipient_ids"] if cursor < int(uid) < (1 << 60)})[:100]
         profiles = {u["user_id"]: u for u in db.users.find({"user_id": {"$in": ids}},
                      {"user_id": 1, "language": 1, "language_code": 1})}
         users = [profiles.get(uid) or {"user_id": uid, "language": "en"} for uid in ids]
@@ -192,7 +192,7 @@ def _deliver(app, shop, job):
         _finish(db, job, {'status': 'cancelled', 'error': 'Sale ended or was replaced before delivery'})
         return
     if job['kind'] in {'emoji_test_source', 'emoji_forward', 'channel_poll', 'channel_poll_close'}:
-        _finish(db, job, {'status': 'cancelled', 'error': 'Channel announcements and forwarding have been removed.'})
+        _finish(db, job, {'status': 'cancelled', 'error': 'Legacy announcement forwarding jobs have been retired.'})
         return
     from utils.group_notifications import settings as group_settings, enabled as group_enabled
     if payload.get('replace_channel_job_id') and not job.get('acknowledged_at'):
@@ -252,11 +252,11 @@ def _deliver(app, shop, job):
     group_post = job['kind'] == 'text' and bool(payload.get('group_recipient'))
     if group_post and not job.get('acknowledged_at'):
         if not group_enabled(current_groups, payload):
-            _finish(db, job, {'status': 'cancelled', 'error': 'Group announcements are disabled for this notice.'})
+            _finish(db, job, {'status': 'cancelled', 'error': 'Announcements are disabled for this notice.'})
             return
         group_id = current_groups['group_notifications_chat_id']
         if not group_id:
-            _finish(db, job, {'status': 'failed', 'error': 'Save an announcement group in Secret Settings → Notifications.'})
+            _finish(db, job, {'status': 'failed', 'error': 'Save an announcement group/channel in Secret Settings → Notifications.'})
             return
         payload['chat_id'] = int(group_id) if group_id.startswith('-') else group_id
         db.delivery_jobs.update_one({'job_id': job['job_id'], 'claim_token': job['claim_token']}, {'$set': {'payload': payload}})
@@ -272,9 +272,11 @@ def _deliver(app, shop, job):
                     'until': now() + timedelta(seconds=max(1, float(delay)))}}, upsert=True)
             permanent = status.get('status_code') in {400, 401, 403, 404}
             _finish(db, job, {'status': 'failed' if permanent or attempts >= 5 else 'queued',
-                'attempts': attempts, 'error': status.get('error', 'Could not verify the announcement group.'),
+                'attempts': attempts, 'error': status.get('error', 'Could not verify the announcement chat.'),
                 'next_attempt_at': now() + timedelta(seconds=max(1, float(delay)) if delay is not None else 30)})
             return
+        payload['announcement_chat_type'] = status.get('chat_type', 'supergroup')
+        payload.setdefault('notification', {})['notification_target_kind'] = 'channel' if status.get('chat_type') == 'channel' else 'group'
     if payload.get('deep_link_poll_id') and not job.get('acknowledged_at'):
         campaign = db.user_polls.find_one({'campaign_id': payload.get('deep_link_poll_id') or payload['campaign_id']}) or {}
         if campaign.get('status') in {'closing', 'closed', 'close_failed', 'draft'} or not campaign:
@@ -379,7 +381,7 @@ def _send_delivery(app, shop, job):
     # acknowledgement is flagged for review rather than silently sent again.
     if not job.get("acknowledged_at"):
         started_fields = {"send_started_at": now()}
-        if payload.get("cleanup_previous_stock"):
+        if payload.get("cleanup_previous_stock") or payload.get('announcement_chat_type') == 'channel':
             started_fields["payload"] = payload
         intent = db.delivery_jobs.update_one({"job_id": job["job_id"], "claim_token": job["claim_token"],
             "status": "working", "lease_until": {"$gt": now()}}, {"$set": started_fields})
@@ -767,7 +769,7 @@ def start_delivery_worker(app, shop):
     app.config["DELIVERY_WORKER_STARTED"] = True
     pool = DeliveryPool(app, shop)
     app.delivery_pool = pool
-    app.logger.info("Notification delivery build47 enabled; shared cap=%s messages/second", effective_rate(app.db))
+    app.logger.info("Notification delivery build53 enabled; shared cap=%s messages/second", effective_rate(app.db))
     def worker():
         while True:
             try:
