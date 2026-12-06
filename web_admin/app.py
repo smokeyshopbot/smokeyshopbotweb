@@ -80,7 +80,7 @@ from utils.usdt_errors import public_usdt_error_text, extract_usdt_received_amou
 from utils.channel_gate_settings import validate_channel_settings, validate_join_settings
 from utils.data_guard import GuardedDatabase, work_guard, sync_update_unit, DatabaseWritesPaused, raw_database
 from utils.wallet_events import change_wallet, event_id
-from utils.wallet_records import page as wallet_records_page, count as wallet_records_count, label as wallet_record_label
+from utils.wallet_records import page as wallet_records_page, count as wallet_records_count, label as wallet_record_label, short_adjustment_ref
 from utils.runtime_upgrade import remove_obsolete_state
 from utils.wallet_credits import WalletCreditReview, credit_refund, credit_topup, ensure_indexes as ensure_wallet_credit_indexes
 from web_admin import direct_order_refunds
@@ -4222,14 +4222,15 @@ def register_routes(app: Flask) -> None:
         verb = "added to" if action == "add" else "removed from"
         user_label = telegram_user_display(app.db, user_id, updated.get("username") or user.get("username"))
         wallet_log_ref = create_admin_wallet_adjustment_log(updated or user, action, currency, amount, new_balance, note, wallet_reference)
-        log_details = f"user={user_label} {label} {action} {amount_text} balance_after={balance_text}"
+        display_ref = short_adjustment_ref(wallet_reference)
+        log_details = f"user={user_label} {label} {action} {amount_text} balance_after={balance_text} adjustment_id={display_ref}"
         if wallet_log_ref:
             log_details += f" ref={wallet_log_ref}"
         else:
             log_details += " wallet_history_failed=1"
         log_admin_action(app.db, "wallet_adjusted", log_details)
         notification_sent = notify_user_balance_adjustment(user_id, action, amount_text, balance_text, label, note)
-        history_text = f" Wallet history ref: {wallet_log_ref}." if wallet_log_ref else " Wallet changed, but the wallet history log could not be saved."
+        history_text = f" Wallet history ref: {display_ref}." if wallet_log_ref else " Wallet changed, but the wallet history log could not be saved."
         notice_text = "" if notification_sent else " Telegram notice could not be delivered."
         flash(
             f"{amount_text} {verb} user {user_label}. New {label} balance: {balance_text}.{history_text}{notice_text}",
