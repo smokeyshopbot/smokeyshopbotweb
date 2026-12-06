@@ -1997,6 +1997,8 @@ async def update_order_status(
                 {"delivery_lock_token": None},
             ]
     update: dict[str, Any] = {"$set": {"status": status}}
+    if status in {"delivered", "pending_stock"}:
+        update["$set"]["customer_notice_pending"] = True
     if items is not None:
         update["$set"]["items"] = items
     if status == "delivered":
@@ -2611,33 +2613,13 @@ async def count_ranked_buyers() -> int:
 # ─────────────────────── WALLET HISTORY ──────────────────────
 
 async def get_user_wallet_logs(user_id: int, limit: int = 10, skip: int = 0) -> list[dict]:
-    """Return wallet top-up/payment logs for one user, newest first.
-
-    These are stored in pending_payments with pay_type='wallet'. They include
-    BEP20, UPI and Binance Pay wallet top-ups across waiting, submitted,
-    completed, expired and rejected states.
-    """
-    limit = max(1, min(int(limit or 10), 50))
-    skip = max(0, int(skip or 0))
-    return await get_db().pending_payments.aggregate(
-        _newest_history_pipeline(
-            {
-                "user_id": user_id,
-                "pay_type": "wallet",
-            },
-            skip=skip,
-            limit=limit,
-        )
-    ).to_list(length=limit)
+    from utils.wallet_records import page_async
+    return await page_async(get_db(), user_id, limit=limit, skip=skip)
 
 
 async def count_user_wallet_logs(user_id: int) -> int:
-    """Count wallet top-up logs for one user."""
-    return await get_db().pending_payments.count_documents({
-        "user_id": user_id,
-        "pay_type": "wallet",
-    })
-
+    from utils.wallet_records import count_async
+    return await count_async(get_db(), user_id)
 
 
 # ───────────────────── PAYMENT METHOD SETTINGS ─────────────────
@@ -3542,9 +3524,11 @@ async def expire_stale_unpaid_payments_and_orders(timeout_minutes: int = 30) -> 
     # or string values are handled too, not only numeric time.time() values.
     waiting_payments = await database.pending_payments.find(
         {"status": "waiting", "stock_reservation_expires_at": {"$exists": False}},
-        {"ref_id": 1, "pay_type": 1, "created_at": 1},
+        {"ref_id": 1, "pay_type": 1, "created_at": 1, "expires_at": 1},
     ).to_list(length=None)
-    stale_payments = [p for p in waiting_payments if (_created_at_ts(p.get("created_at")) or time.time()) < cutoff_ts]
+    stale_payments = [p for p in waiting_payments if (
+        (_created_at_ts(p.get("expires_at")) or float("inf")) < time.time() if p.get("expires_at")
+        else (_created_at_ts(p.get("created_at")) or time.time()) < cutoff_ts)]
     stale_refs = [str(p.get("ref_id") or "") for p in stale_payments if p.get("ref_id")]
     if stale_refs:
         payment_update = await database.pending_payments.update_many(
@@ -3627,7 +3611,7 @@ async def get_all_pending_unique_usdt_payments() -> list[dict]:
     """Rows whose unique_usdt amount should not collide across auto-verifiers."""
     return await get_db().pending_payments.find({
         "method": {"$in": ["usdt", "polygon", "binance"]},
-        "status": "waiting",
+        "status": {"$in": ["waiting", "upi_submitted", "binance_submitted", "usdt_manual_submitted"]},
         "unique_usdt": {"$gt": 0},
     }).to_list(length=None)
 
@@ -3640,9 +3624,10 @@ async def get_used_binance_transaction_ids() -> set[str]:
     return {str(row.get("binance_transaction_id") or "").strip() for row in rows if row.get("binance_transaction_id")}
 
 
-async def get_used_usdt_transaction_hashes() -> set[str]:
+async def get_used_usdt_transaction_hashes(since: float | None = None) -> set[str]:
     rows = await get_db().pending_payments.find(
         {
+            **({"created_at": {"$gte": float(since)}} if since is not None else {}),
             "$or": [
                 {"usdt_transaction_hash": {"$exists": True, "$ne": ""}},
                 {"usdt_txn_hash": {"$exists": True, "$ne": ""}},

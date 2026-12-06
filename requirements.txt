@@ -11,3 +11,4 @@ gunicorn==23.0.0
 cryptography==50.0.1
 tzdata>=2024.1
 pyotp==2.9.0
+PyJWT[crypto]==2.13.0
