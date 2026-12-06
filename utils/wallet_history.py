@@ -106,12 +106,13 @@ def format_wallet_history_text(
         return compact_blank_lines("\n".join(lines))
 
     for log in logs:
-        ref_id = log.get("ref_id", "N/A")
+        ref_id = log.get("display_ref_id") or log.get("ref_id", "N/A")
         method = (log.get("method") or "").lower()
+        ref_label = 'order_id' if log.get('order_id') else 'wallet_adjustment_id' if log.get('activity_kind') == 'adjustment' else 'wallet_topup_id'
         lines.extend([
             "",
             escape_markdown(activity_label(log, lang),version=1) if log.get('activity_kind') else tr(lang, 'wallet_topup_id'),
-            f"{tr(lang, 'order_id') if log.get('order_id') else tr(lang, 'wallet_topup_id')}: {md_code(log.get('order_id') or ref_id)}",
+            f"{tr(lang, ref_label)}: {md_code(log.get('order_id') or ref_id)}",
             f"{tr(lang, 'date_time')}: {format_dt(log.get('created_at'))}",
             *([f"{tr(lang, 'payment_method')}: {tr(lang, 'coupon_method') if method == 'coupon' else method_label(method)}"] if log.get('_wallet_record') != 'movement' else []),
             f"{tr(lang, 'amount')}: {amount_text(log)}",

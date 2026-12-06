@@ -3,7 +3,14 @@
 This module reads evidence; it never calculates or changes a customer's funds.
 The union is filtered and paginated on MongoDB, before history leaves the server.
 """
+import re
 from datetime import datetime, timezone
+
+
+def short_adjustment_ref(reference):
+    """Short display ID; retain the full reference for ledger lookups."""
+    match = re.fullmatch(r'(?:admin-|admin_wallet_)([0-9a-fA-F]{8}|[0-9a-fA-F]{32})', reference)
+    return match[1][:8].upper() if match else reference
 
 
 def context(reference, source, delta):
@@ -44,9 +51,12 @@ def normalize(row):
         row['currency'] = row.get('currency') or ('inr' if row.get('method') == 'upi' or
             (row.get('expected_inr') and not row.get('expected_usdt')) else 'usdt')
         row['load_amount'] = amount
-        row.update(activity_kind='adjustment' if row.get('admin_wallet_adjustment') else 'coupon' if row.get('method') == 'coupon'
+        adjustment = row.get('admin_wallet_adjustment') or row.get('method') in {'admin_add', 'admin_remove'}
+        row.update(activity_kind='adjustment' if adjustment else 'coupon' if row.get('method') == 'coupon'
                    else 'topup' if credited else 'payment',
                    delta=(-amount if row.get('admin_wallet_action') == 'remove' else amount) if credited else None)
+    reference = row.get('ref_id') or ''
+    row['display_ref_id'] = short_adjustment_ref(reference) if row['activity_kind'] == 'adjustment' else reference
     return row
 
 
