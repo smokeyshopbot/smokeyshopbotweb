@@ -1497,18 +1497,18 @@ def public_api_product_id(product: dict | None) -> str:
     return saved or str(product.get("_id") or "")
 
 
-def find_product_by_public_api_id(db, product_id: str) -> dict | None:
+def find_product_by_public_api_id(db, product_id: str, *, projection=None) -> dict | None:
     raw = str(product_id or "").strip()
     clean = normalize_api_product_id(raw)
     if clean:
-        product = db.products.find_one({"api_product_id": clean})
+        product = db.products.find_one({"api_product_id": clean}, projection)
         if product:
             return product
     if ObjectId.is_valid(raw):
-        product = db.products.find_one({"_id": ObjectId(raw)})
+        product = db.products.find_one({"_id": ObjectId(raw)}, projection)
         if product:
             return product
-    return db.products.find_one({"name": name_regex(raw)})
+    return db.products.find_one({"name": name_regex(raw)}, projection)
 
 
 def ensure_user_api_key_sync(db, user_id: int, username: str = "") -> str:

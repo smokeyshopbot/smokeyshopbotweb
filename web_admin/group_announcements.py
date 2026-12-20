@@ -16,9 +16,9 @@ def validate(settings):
     try:
         ttl = int(result['required_channel_cache_seconds'])
     except ValueError:
-        raise ValueError('Membership cache seconds must be a whole number between 0 and 60.')
-    if not 0 <= ttl <= 60:
-        raise ValueError('Membership cache seconds must be between 0 and 60.')
+        raise ValueError('Membership cache seconds must be a non-negative whole number.') from None
+    if ttl < 0:
+        raise ValueError('Membership cache seconds must be a non-negative whole number.')
     result['required_channel_cache_seconds'] = str(ttl)
     group = result['group_notifications_chat_id']
     if group and not re.fullmatch(r'(?:@[A-Za-z][A-Za-z0-9_]{4,31}|-[1-9][0-9]{0,19})', group):

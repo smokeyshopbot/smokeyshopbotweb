@@ -70,9 +70,14 @@ async def _show_prompt(update, context, text, markup=None):
 
 def _ttl(settings):
     try:
-        return min(60, max(0, int(settings.get('required_channel_cache_seconds', 30))))
+        return max(0, int(settings.get('required_channel_cache_seconds', 30)))
     except (TypeError, ValueError):
         return 30
+
+
+def _cache_deadline(entry, ttl):
+    # Shortening the setting must also shorten results already in memory.
+    return min(entry[0], entry[2] + ttl) if len(entry) > 2 else entry[0]
 
 
 async def handle_membership_update(update, context):
@@ -101,7 +106,9 @@ async def _check_membership(context, settings, user_id, force=False, refresh=Fal
     cache = context.bot_data.setdefault('channel_membership_cache', {})
     key = (settings['required_channel_id'], user_id)
     cached = cache.get(key)
-    if not force and _ttl(settings) and cached and cached[0] > time.monotonic():
+    ttl = _ttl(settings)
+    current = time.monotonic()
+    if not force and ttl and cached and _cache_deadline(cached, ttl) > current:
         return True
     if not refresh:
         cache.pop(key, None)
@@ -128,7 +135,8 @@ async def _check_membership(context, settings, user_id, force=False, refresh=Fal
         if joined and _ttl(settings):
             if len(cache) >= 10000:
                 cache.pop(next(iter(cache)), None)
-            cache[key] = (time.monotonic() + _ttl(settings), True)
+            checked_at = int(time.monotonic())
+            cache[key] = (checked_at + _ttl(settings), True, checked_at)
         return joined
     except RetryAfter as error:
         delay = error.retry_after
@@ -147,7 +155,9 @@ async def _check_membership(context, settings, user_id, force=False, refresh=Fal
 
 async def refresh_recent_memberships(context):
     raw = await db.get_secret_settings()
-    if not channel_gate_enabled(raw.get('required_channel_enabled')) or not _ttl(raw):
+    ttl = _ttl(raw)
+    # Longer settings are on-demand: do not poll an idle user just to renew access.
+    if not channel_gate_enabled(raw.get('required_channel_enabled')) or not 0 < ttl <= 60:
         return
     try:
         settings = validate_channel_settings(True, raw.get('required_channel_id'), raw.get('required_channel_join_url'))
@@ -162,8 +172,8 @@ async def refresh_recent_memberships(context):
             recent.pop(key, None)
             cache.pop(key, None)
     ahead = min(10, max(0.5, _ttl(settings) / 3))
-    due = sorted([(key, value) for key, value in cache.items() if key in recent and value[0] <= current + ahead],
-                 key=lambda row: row[1][0])[:4]
+    due = sorted([(key, value) for key, value in cache.items() if key in recent and _cache_deadline(value, ttl) <= current + ahead],
+                 key=lambda row: _cache_deadline(row[1], ttl))[:4]
     for key, _ in due:
         await _check_membership(context, settings, key[1], force=True, refresh=True)
         if context.bot_data.get('channel_membership_retry_until', 0) > time.monotonic():

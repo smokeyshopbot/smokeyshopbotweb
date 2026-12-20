@@ -1,5 +1,9 @@
 """Bounded history pages. Never download a whole history to sort it in Python."""
 from datetime import datetime, timezone
+from decimal import Decimal
+
+from bson import Decimal128
+from pymongo import UpdateOne
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 ORDER_FIELDS = '''order_id user_id username created_at product_name quantity status payment_method
@@ -8,11 +12,50 @@ replacement_report_id original_order_id original_order_ids manual_replacement_de
 is_replacement admin_stock_delivery'''.split()
 
 
-def _has_legacy_dates(collection):
+_LEGACY_DATES = {'$or': [{'created_at': {'$type': 'string'}}, {'created_at': {'$type': 'number'}}]}
+
+
+def _has_legacy_dates(collection, scope=None):
     # Check each request: another service can insert a numeric/legacy timestamp
     # immediately after a previously all-date collection was inspected.
-    return bool(collection.find_one({'$or': [
-        {'created_at': {'$type': 'string'}}, {'created_at': {'$type': 'number'}}]}, {'_id': 1}))
+    query = {'$and': [scope, _LEGACY_DATES]} if scope else _LEGACY_DATES
+    return bool(collection.find_one(query, {'_id': 1}))
+
+
+def _as_history_date(value):
+    try:
+        if isinstance(value, str):
+            value = datetime.fromisoformat(value.replace(' UTC', 'Z'))
+            return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+        if isinstance(value, Decimal128):
+            value = value.to_decimal()
+        stamp = Decimal(str(value))
+        if stamp > 100000000000:
+            stamp /= 1000
+        return datetime.fromtimestamp(float(stamp), timezone.utc)
+    except (ArithmeticError, ValueError, TypeError, OSError):
+        return _EPOCH
+
+
+def normalize_legacy_history_dates(db, limit=50):
+    """Move legacy display dates onto the indexed path in bounded batches.
+
+    Keep original values for audit and do not touch pending payment timestamps,
+    which some payment workers still interpret as numeric Unix time.
+    """
+    found = 0
+    for name in ('orders', 'replacement_reports'):
+        collection = db[name]
+        rows = list(collection.find(_LEGACY_DATES, {'created_at': 1, 'legacy_created_at': 1}).limit(limit))
+        updates = []
+        for row in rows:
+            old = row['created_at']
+            updates.append(UpdateOne({'_id': row['_id'], 'created_at': old},
+                {'$set': {'created_at': _as_history_date(old), 'legacy_created_at': row.get('legacy_created_at', old)}}))
+        if updates:
+            collection.bulk_write(updates, ordered=False)
+            found += len(updates)
+    return found
 
 
 def normalized_date_expr():
@@ -43,7 +86,7 @@ def page(collection, query=None, *, skip=0, limit=20, order_summary=False):
             {'$cond': [{'$isArray': '$items'}, {'$size': '$items'}, 0]}, 0]}}
     else:
         projection = {'_history_sort_at': 0}
-    if _has_legacy_dates(collection):
+    if _has_legacy_dates(collection, query):
         # Sort only IDs/timestamps, then fetch at most the selected page. Large
         # delivered account arrays never enter the legacy in-memory sort.
         identities = list(collection.aggregate([

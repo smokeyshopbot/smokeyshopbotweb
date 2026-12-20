@@ -155,7 +155,7 @@ def register_buyer_api_routes(app, shop):
         runtime = app.api_runtime
         seconds = int(g.buyer_api_settings['api_catalog_cache_seconds'])
 
-        def build_base():
+        def build_sold_totals():
             sold_counts = {}
             for row in app.db.orders.aggregate([
                 {'$match': {'status': 'delivered', 'is_replacement': {'$ne': True}}},
@@ -163,7 +163,7 @@ def register_buyer_api_routes(app, shop):
             ]):
                 key = str(row['_id'] or '').casefold()
                 sold_counts[key] = sold_counts.get(key, 0) + row['count']
-            return shop.get_products_with_availability(app.db, display_only=True), sold_counts
+            return sold_counts
 
         def build_custom_prices():
             custom_prices = {}
@@ -174,7 +174,10 @@ def register_buyer_api_routes(app, shop):
 
         def build_catalog():
             custom_prices = runtime.catalog.get(('prices', user['user_id']), seconds, build_custom_prices)
-            products, sold_counts = runtime.catalog.get(('base',), seconds, build_base)
+            products = runtime.catalog.get(('base',), seconds,
+                lambda: shop.get_products_with_availability(app.db, display_only=True))
+            # Lifetime totals do not need to rescan history every time stock refreshes.
+            sold_counts = runtime.sold_totals.get('delivered', 60 if seconds else 0, build_sold_totals)
             rows = []
             for product in products:
                 if product.get('api_enabled') is False:

@@ -17,6 +17,16 @@ class AsyncDisplayCache:
         self.rows.clear()
         self.generation += 1
 
+    def pick(self, key, select):
+        """Copy just the selected row from a valid snapshot, without loading one."""
+        if self.loop is not asyncio.get_running_loop():
+            return None
+        cached = self.rows.get(key)
+        if not cached or cached[0] <= time.monotonic():
+            return None
+        self.rows.move_to_end(key)
+        return copy.deepcopy(select(cached[1]))
+
     async def get(self, key, loader, seconds=2):
         loop = asyncio.get_running_loop()
         if self.loop is not loop:

@@ -131,7 +131,8 @@ def register(app, shop):
         return order
 
     def product_by_id(product_id):
-        product = shop.find_product_by_public_api_id(app.db, product_id)
+        product = shop.find_product_by_public_api_id(app.db, product_id,
+            projection={'stock': 0, 'stock_added_by': 0, 'approved_stock_pool': 0, 'stock_reservations': 0})
         if not product or product.get('enabled') is False: abort(404)
         if g.customer_user: product = shop.effective_product_for_user(app.db, product, g.customer_user) or product
         return product
@@ -165,7 +166,7 @@ def register(app, shop):
         return render('product.html', product=doc, product_id=product_id, checkout_token=token,
                       image_url=product_image_url(doc.get('website_image_url')),
                       payment_methods=payments.methods(app.db, shop),
-                      available=shop.get_available_stock_count(app.db, doc['name']) + shop.get_external_supplier_available_stock(app.db, doc),
+                      available=shop.get_available_stock_count(app.db, doc['name']) + shop.get_external_supplier_available_stock(app.db, doc, display_only=True),
                       description=plain_product_payload('sendMessage', {'text': description})['text'],
                       email_watch=app.db.customer_stock_watches.find_one({'_id':str(doc['_id'])+':'+str(g.customer_user['user_id']),'active':True}) if g.customer_user else None,
                       telegram_watch=app.db.stock_subscriptions.find_one({'_id':str(doc['_id'])+':'+str(g.customer_user['user_id']),'active':True}) if g.customer_user else None)

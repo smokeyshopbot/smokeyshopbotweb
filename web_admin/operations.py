@@ -293,6 +293,13 @@ def service_tick(app, shop):
             process_subscriptions(app, shop, settings)
             from web_admin.customer_notifications import produce as produce_customer_notices
             produce_customer_notices(app, shop, settings)
+            if not getattr(app, '_history_dates_done', False) and time.monotonic() >= getattr(app, '_next_history_dates_batch', 0):
+                app._next_history_dates_batch = time.monotonic() + 60
+                try:
+                    from web_admin.history_pages import normalize_legacy_history_dates
+                    app._history_dates_done = not normalize_legacy_history_dates(db)
+                except Exception:
+                    app.logger.warning("Legacy history date migration delayed; history can still read mixed dates.", exc_info=True)
         state = control.find_one({"_id": "backup"}) or {}
         fingerprint = hashlib.sha256(json.dumps({key: settings[key] for key in ("backup_enabled", "backup_schedule", "backup_time", "backup_timezone", "backup_interval_hours")}, sort_keys=True).encode()).hexdigest()
         if state.get("schedule_fingerprint") != fingerprint:

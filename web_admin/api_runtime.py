@@ -83,6 +83,7 @@ class ApiRuntime:
         self.db = db
         self.settings_cache = ReadCache(1)
         self.catalog = ReadCache()
+        self.sold_totals = ReadCache(1)
         self.status_cache = ReadCache(1)
         self.limits_lock = threading.Lock()
         self.buckets = OrderedDict()
