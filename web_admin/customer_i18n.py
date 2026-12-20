@@ -4,6 +4,26 @@ import re
 ES = {'Shop': 'Tienda', 'Wallet': 'Monedero', 'Orders': 'Pedidos', 'Replacements': 'Reemplazos', 'Account': 'Cuenta', 'Connect with Telegram': 'Conectar con Telegram', 'Sign in': 'Iniciar sesión', 'Continue with email': 'Continuar con correo', 'Sign out': 'Cerrar sesión', 'Search products': 'Buscar productos', 'Available now': 'Disponible ahora', 'Out of stock': 'Agotado', 'View product': 'Ver producto', 'Your next upgrade, right here.': 'Tu próxima mejora está aquí.', 'Explore services, choose your plan, and keep everything in one place.': 'Explora servicios, elige tu plan y ten todo en un solo lugar.', 'Your wallet': 'Tu monedero', 'Your orders': 'Tus pedidos', 'Your replacements': 'Tus reemplazos', 'Back to shop': 'Volver a la tienda', 'Quantity': 'Cantidad', 'Pay from wallet': 'Pagar desde el monedero', 'Buy now': 'Comprar ahora', 'Description': 'Descripción', 'Recent activity': 'Actividad reciente', 'Nothing here yet.': 'Todavía no hay nada aquí.', 'Download items': 'Descargar artículos', 'Delivered items': 'Artículos entregados', 'Request a replacement': 'Solicitar reemplazo', 'Tell us what went wrong': 'Cuéntanos qué falló', 'Submit request': 'Enviar solicitud', 'Email address': 'Correo electrónico', 'Send verification code': 'Enviar código de verificación', 'Verification code': 'Código de verificación', 'Verify and continue': 'Verificar y continuar', 'One account, wherever you shop.': 'Una cuenta, compres donde compres.', 'Connect Telegram to access your existing bot wallet and orders, or use a verified email address.': 'Conecta Telegram para acceder al monedero y los pedidos del bot, o usa un correo verificado.', 'Check your inbox': 'Revisa tu correo', 'Add funds': 'Añadir fondos', 'Amount': 'Importe', 'Payment reference': 'Referencia de pago', 'Submit payment for review': 'Enviar pago a revisión', 'Payment requests': 'Solicitudes de pago', 'Settings': 'Ajustes', 'Connected': 'Conectado', 'Not connected': 'Sin conectar', 'Email': 'Correo', 'Link email': 'Vincular correo', 'Product': 'Producto', 'Status': 'Estado', 'Date': 'Fecha', 'Total': 'Total', 'Order': 'Pedido', 'Keep your shopping in sync': 'Mantén tus compras sincronizadas', 'Use either sign-in method to open the same account after linking.': 'Después de vincularlos, ambos métodos abren la misma cuenta.', 'Payment method': 'Método de pago', 'Continue': 'Continuar', 'Continue payment': 'Continuar con el pago', 'Create payment': 'Crear pago', 'Send this amount': 'Envía este importe', 'Send the exact amount': 'Envía el importe exacto', 'Refresh status': 'Actualizar estado', 'Request manual verification': 'Solicitar verificación manual', 'Payer name': 'Nombre del pagador', 'Transaction reference': 'Referencia de la transacción', 'Payment screenshot': 'Captura del pago', 'Submit for review': 'Enviar a revisión', 'Payment under review': 'Pago en revisión', 'Payment verified': 'Pago verificado', 'Combine accounts': 'Combinar cuentas', 'Verified emails': 'Correos verificados', 'Support': 'Soporte', 'Your issue': 'Tu incidencia', 'Details': 'Detalles'}
 
 
+ES.update({
+    'Sign in with Telegram': 'Iniciar sesión con Telegram',
+    'Show your code here, then enter it in your private chat with the shop bot.': 'Muestra tu código aquí y escríbelo en tu chat privado con el bot de la tienda.',
+    'Show my code': 'Mostrar mi código',
+    'Open Telegram and tap Start if prompted. When the bot asks for the code, reply with just these four digits.': 'Abre Telegram y pulsa Iniciar si aparece. Cuando el bot te pida el código, responde solo con estos cuatro dígitos.',
+    'Your verification code': 'Tu código de verificación',
+    'Keep this tab open. It will sign you in after you enter the correct code.': 'Deja abierta esta pestaña. Se iniciará la sesión cuando introduzcas el código correcto.',
+    'Open Telegram': 'Abrir Telegram',
+    'Waiting for Telegram…': 'Esperando a Telegram…',
+    'Incorrect code. Check it and try again in Telegram.': 'Código incorrecto. Revísalo e inténtalo de nuevo en Telegram.',
+    'This code expired or had too many wrong attempts. Start a new sign-in.': 'El código caducó o hubo demasiados intentos. Inicia una nueva sesión.',
+    'Check sign-in': 'Comprobar inicio de sesión',
+    'Start over': 'Volver a empezar',
+    'Could not connect Telegram': 'No se pudo conectar Telegram',
+    'This Telegram link expired. Send /weblogin for a new link.': 'Este enlace de Telegram caducó. Envía /weblogin para obtener otro.',
+    'This code expired. Start a new sign-in.': 'El código caducó. Inicia una nueva sesión.',
+    'Telegram sign-in is not available right now. Please try again.': 'El inicio de sesión con Telegram no está disponible. Inténtalo de nuevo.',
+})
+
+
 STATUS = {'pending':'Awaiting payment','waiting':'Awaiting payment','pending_stock':'Paid — waiting for stock',
     'api_processing':'Processing','coupon_processing':'Processing','delivered':'Delivered','completed':'Completed',
     'approved':'Approved','confirmed':'Payment confirmed','upi_submitted':'Under review','binance_submitted':'Under review',

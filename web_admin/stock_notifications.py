@@ -127,7 +127,7 @@ def _claim_delivery(db, row, job):
             # A queued/working/review send owns this watch until its outcome is
             # known. Do not expire this lock and risk two delivered messages.
             return {"retry": True, "error": "Another stock message is already delivering this availability"}
-    changed = db.stock_subscriptions.update_one({**match, "$or": [
+    changed = db.stock_subscriptions.update_one({**match, **({"pending_job": job["job_id"]} if job["payload"].get("stock_subscription_id") else {}), "$or": [
         {"delivery_job": {"$exists": False}}, {"delivery_job": job["job_id"]}]},
         {"$set": {"delivery_job": job["job_id"]}})
     if not changed.matched_count:
@@ -142,10 +142,12 @@ def prepare_delivery(db, shop, job):
     if job.get("acknowledged_at"):
         return ""
     if payload.get("stock_subscription_id"):
-        row = db.stock_subscriptions.find_one({"_id": payload["stock_subscription_id"],
-            "token": payload["stock_subscription_token"], "active": True,
-            "pending_job": job["job_id"]})
-        if not row:
+        from flask import g
+        snapshot = getattr(g, 'delivery_snapshot', None)
+        record_id = payload["stock_subscription_id"]
+        row = snapshot.subscription(record_id) if snapshot else db.stock_subscriptions.find_one({"_id": record_id})
+        if not row or not (row.get("active") and row.get("token") == payload["stock_subscription_token"]
+                           and row.get("pending_job") == job["job_id"]):
             return "Stock notification subscription was cancelled or already fulfilled"
         product = _stock_products(db, shop, [row["product_id"]]).get(row["product_id"])
         if not product or int(product.get("available_stock") or 0) <= 0:
@@ -179,9 +181,8 @@ def prepare_delivery(db, shop, job):
                 error = _claim_delivery(db, row, job)
                 if error:
                     return error
-    if job.get("stock_subscription_delivery"):
-        db.delivery_jobs.update_one({"job_id": job["job_id"], "claim_token": job["claim_token"]},
-            {"$set": {"stock_subscription_delivery": job["stock_subscription_delivery"]}})
+    # The durable send-intent update also records the subscription receipt;
+    # it need not be a separate database round trip.
     return ""
 
 

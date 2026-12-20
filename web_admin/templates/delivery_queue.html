@@ -12,11 +12,11 @@
 <tr><td>{{ fmt_dt(job.created_at) }}</td>
 <td>{{ 'Notification cleanup' if job.kind == 'cleanup' else job.kind }}{% if job.payload.title %}<br>{{ job.payload.title }}{% endif %}{% if job.payload.product_name %}<br>{{ job.payload.product_name }}{% endif %}{% if job.payload.chat_id %}<br>User {{ job.payload.chat_id }}{% endif %}</td>
 <td>{% if job.kind in ['bulk','cleanup'] and job.status == 'expanded' %}
-{{ ('Waiting / cleaning' if job.kind == 'cleanup' else 'Sending') if job.counts.waiting else 'Finishing records' if job.counts.records_pending else 'Completed' }}
+{{ ('Waiting / cleaning' if job.kind == 'cleanup' else 'Sending') if job.counts.waiting else 'Finishing records' if job.counts.records_pending else 'Finished with issues' if job.counts.failed or job.counts.review else 'Completed' }}
 {% else %}{{ 'Skipped' if job.cleanup_unavailable else job.status }}{% endif %}
 {% if job.counts %}<br>{{ 'Completed' if job.kind == 'cleanup' else 'Sent' }}: {{ job.counts.done if job.kind == 'cleanup' else job.counts.sent }} · Waiting: {{ job.counts.waiting }}{% if job.kind != 'cleanup' %} · Recording: {{ job.counts.records_pending }}{% endif %} · Failed: {{ job.counts.failed }} · Review: {{ job.counts.review }} · Skipped: {{ job.counts.cancelled }}{% if job.kind != 'cleanup' and job.send_rate is defined %}<br>Average sending rate: {{ job.send_rate }}/second{% endif %}{% endif %}</td>
 <td>{{ job.error or '' }}</td><td><a href="{{ url_for('delivery_job_detail', job_id=job.job_id) }}">Details</a>
-{% if not job.cleanup_unavailable and (job.status in ['failed','review'] or (job.counts and (job.counts.failed or job.counts.review))) %}<form method="post" action="{{ url_for('retry_delivery_job', job_id=job.job_id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Retry failed / reviewed</button></form>{% endif %}</td></tr>
+{% if not job.cleanup_unavailable and (job.status == 'failed' and job.retryable is not sameas false or (job.counts and job.counts.failed) or (job.kind == 'delete' and job.status == 'review')) %}<form method="post" action="{{ url_for('retry_delivery_job', job_id=job.job_id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Retry safe failures</button></form>{% endif %}</td></tr>
 {% endfor %}
 </tbody></table></div>{% if not jobs %}<p class="muted">No queued deliveries yet.</p>{% endif %}</section>
 {% endblock %}

@@ -6,14 +6,14 @@ from pathlib import Path
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
-import jwt
-import requests
-from flask import Blueprint, abort, g, make_response, redirect, render_template, request, url_for
+from flask import Blueprint, abort, g, jsonify, make_response, redirect, render_template, request, url_for
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from pymongo.errors import DuplicateKeyError
 from utils.message_emojis import plain_text
 from utils.premium_emojis import plain_product_payload
 from web_admin import customer_auth as auth
+from web_admin.group_announcements import bot_username
+from web_admin.customer_settings import product_image_url
 from web_admin import customer_payments as payments, customer_merges as merges
 from web_admin.customer_locks import buyer_locks
 from utils.customer_accounts import website_only_id
@@ -64,7 +64,7 @@ def register(app, shop):
             g.customer_user['language']=selected
         if request.method == 'POST': auth.csrf()
         if (request.method == 'POST' and g.customer_user and website_only_id(g.customer_user['user_id'])
-                and request.endpoint not in {'customer.buy', 'customer.funding', 'customer.combine_confirm'}):
+                and request.endpoint not in {'customer.buy', 'customer.funding', 'customer.combine_confirm', 'customer.telegram_status'}):
             guard = buyer_locks(app.db, [g.customer_user['user_id']])
             try:
                 guard.__enter__()
@@ -81,7 +81,7 @@ def register(app, shop):
     def protect(response):
         response.headers.update({'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
             'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
-            'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://oauth.telegram.org"})
+            'Content-Security-Policy': "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"})
         if request.endpoint == 'customer.static': response.headers['Cache-Control'] = 'public, max-age=86400'
         if getattr(g, 'customer_cookie', None):
             secure = g.customer_settings.get('customer_site_url', '').startswith('https://')
@@ -154,7 +154,7 @@ def register(app, shop):
             product = dict(priced or product)
             rows.append({'id': shop.public_api_product_id(product), 'name': product['name'],
                 'available': int(product.get('available_stock', 0)), 'price_usdt': product.get('price_usdt', 0),
-                'price_inr': product.get('price_inr', 0), 'description': plain_text(product.get('description_' + g.customer_language) or product.get('description_en') or product.get('description') or '')})
+                'price_inr': product.get('price_inr', 0), 'image_url': product_image_url(product.get('website_image_url')), 'description': plain_text(product.get('description_' + g.customer_language) or product.get('description_en') or product.get('description') or '')})
         return render('catalog.html', products=rows, search=term)
 
     @bp.get('/products/<product_id>')
@@ -163,6 +163,7 @@ def register(app, shop):
         token = signer().dumps({'uid': g.customer_user['user_id'], 'product': product_id, 'nonce': secrets.token_urlsafe(18)}) if g.customer_user else ''
         description = doc.get('description_' + g.customer_language) or doc.get('description_en') or doc.get('description') or ''
         return render('product.html', product=doc, product_id=product_id, checkout_token=token,
+                      image_url=product_image_url(doc.get('website_image_url')),
                       payment_methods=payments.methods(app.db, shop),
                       available=shop.get_available_stock_count(app.db, doc['name']) + shop.get_external_supplier_available_stock(app.db, doc),
                       description=plain_product_payload('sendMessage', {'text': description})['text'],
@@ -230,21 +231,51 @@ def register(app, shop):
             return render('verify.html', challenge=challenge, error=str(error) if isinstance(error, ValueError) else 'Account changed. Please request a fresh code.'), 400
         return redirect(url_for('customer.combine_page' if result.get('merge_required') else 'customer.account_page'))
 
+    def telegram_start(ticket=None):
+        wants_json = request.accept_mimetypes.best == 'application/json'
+        try:
+            username = bot_username(app.db, shop) if g.customer_settings.get('bot_token') else None
+            telegram_url = auth.begin_telegram(app, g.customer_settings, username, ticket=ticket)
+        except ValueError as error:
+            if wants_json: return jsonify(error=translate(str(error), g.customer_language)), 400
+            return render('login.html', error=str(error)), 400
+        pending_url = url_for('customer.telegram_pending')
+        if wants_json: return jsonify(telegram_url=telegram_url, next_url=pending_url)
+        return redirect(pending_url, code=303)
+
     @bp.post('/auth/telegram')
     def telegram_begin():
-        try: return redirect(auth.begin_telegram(app, g.customer_settings))
-        except ValueError as error: return render('login.html', error=str(error)), 400
+        return telegram_start()
 
-    @bp.get('/auth/telegram/callback')
-    def telegram_finish():
-        try:
-            result = auth.finish_telegram(app, g.customer_settings, request.args.get('state', ''), request.args.get('code', ''))
-        except ValueError as error:
-            return render('message.html', title='Could not connect Telegram', message=str(error)), 400
-        except (jwt.PyJWTError, requests.RequestException, DuplicateKeyError):
+    @bp.route('/auth/telegram/from-bot', methods=['GET', 'POST'])
+    def telegram_from_bot():
+        if request.method == 'POST':
+            return telegram_start(ticket=request.form.get('ticket', ''))
+        raw = request.args.get('ticket', '')
+        if not auth.telegram_requested(app, raw):
             return render('message.html', title='Could not connect Telegram',
-                message='Sign-in expired, was cancelled, or this account needs a linking review. Please try again or contact support.'), 400
-        return redirect(url_for('customer.combine_page' if result.get('merge_required') else 'customer.account_page'))
+                          message='This Telegram link expired. Send /weblogin for a new link.'), 400
+        return render('telegram_ticket.html', ticket=raw)
+
+    @bp.get('/auth/telegram/pending')
+    def telegram_pending():
+        return render('telegram_pending.html', login=auth.telegram_state(app))
+
+    @bp.post('/auth/telegram/status')
+    def telegram_status():
+        wants_json = request.accept_mimetypes.best == 'application/json'
+        state = auth.telegram_state(app)['state']
+        if state != 'approved':
+            if wants_json: return jsonify(state=state)
+            return redirect(url_for('customer.telegram_pending'), code=303)
+        try:
+            result = auth.finish_telegram(app)
+        except (ValueError, DuplicateKeyError) as error:
+            message = str(error) if isinstance(error, ValueError) else 'Account changed. Please request a fresh code.'
+            if wants_json: return jsonify(state='error', message=translate(message, g.customer_language)), 400
+            return render('message.html', title='Could not connect Telegram', message=message), 400
+        next_url = url_for('customer.combine_page' if result.get('merge_required') else 'customer.account_page')
+        return jsonify(state='complete', next_url=next_url) if wants_json else redirect(next_url, code=303)
 
     @bp.post('/logout')
     def logout():

@@ -11,8 +11,16 @@ from utils.notification_limits import _chat_key, _chat_query, _chat_fields, _coo
 
 def eligible(row):
     payload = row.get('payload') or {}
-    return (row.get('kind') == 'text' and payload.get('bulk_recipient') and
+    return (row.get('kind') == 'text' and
+            (payload.get('bulk_recipient') or payload.get('stock_subscription_id')) and
             not payload.get('group_recipient') and not (payload.get('delivery_meta') or {}).get('order_id'))
+
+
+BATCH_MATCH = {
+    'kind': 'text', 'payload.group_recipient': {'$ne': True},
+    'payload.delivery_meta.order_id': {'$exists': False},
+    '$or': [{'payload.bulk_recipient': True}, {'payload.stock_subscription_id': {'$exists': True}}],
+}
 
 
 class ChatReservation:
@@ -48,8 +56,7 @@ def claim_notices(db, ready, snapshot, sort):
     current = datetime.now(timezone.utc)
     ids = [row['_id'] for row in ready]
     db.delivery_jobs.update_many({'_id': {'$in': ids}, 'status': 'queued', 'next_attempt_at': {'$lte': current},
-        'kind': 'text', 'payload.bulk_recipient': True, 'payload.group_recipient': {'$ne': True},
-        'payload.delivery_meta.order_id': {'$exists': False}},
+        **BATCH_MATCH},
         {'$set': {'status': 'working', 'claim_token': token, 'lease_until': current + timedelta(minutes=5)}})
     jobs = list(db.delivery_jobs.find({'_id': {'$in': ids}, 'status': 'working', 'claim_token': token}).sort(sort))
     releases = snapshot.take_chat_releases()

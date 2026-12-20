@@ -47,6 +47,13 @@
       <button class="primary" type="submit">Save</button>
       <small>Blank or premium emojis disabled: no service logo.</small>
     </form>
+    <form method="post" action="{{ url_for('update_product_website_image', name=product.name) }}" class="product-emoji-inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="product-website-image">Website image URL</label>
+      <input id="product-website-image" name="website_image_url" type="url" maxlength="1024" value="{{ product.website_image_url or '' }}" placeholder="https://example.com/product.webp">
+      <button class="primary" type="submit">Save</button>
+      <small>Paste a public HTTPS image link (JPG, PNG, or WebP). Clear it and save to remove the image.</small>
+    </form>
     </div>
     {% endif %}
   </div>

@@ -4,11 +4,10 @@ import os
 from utils.buyer_api_settings import normalize_endpoint_url
 
 DEFAULTS = {'customer_site_enabled': '0', 'customer_site_url': '', 'customer_site_name': 'Smokey Shop',
-    'customer_telegram_client_id': '', 'customer_telegram_client_secret': '',
     'customer_email_enabled': '0', 'customer_smtp_host': '', 'customer_smtp_port': '587',
     'customer_smtp_username': '', 'customer_smtp_password': '', 'customer_email_from': '',
     'customer_smtp_security': 'starttls', 'customer_email_notifications_enabled': '1', 'customer_email_messages_per_minute': '30', 'customer_funding_instructions': ''}
-SECRETS = {'customer_telegram_client_secret', 'customer_smtp_password'}
+SECRETS = {'customer_smtp_password'}
 
 
 def validate(values):
@@ -23,9 +22,6 @@ def validate(values):
         raise ValueError('Change the private admin path from /shop before enabling the customer website.')
     if not 1 <= len(result['customer_site_name']) <= 80:
         raise ValueError('Customer shop name must contain 1–80 characters.')
-    client = result['customer_telegram_client_id']
-    if client and (not client.isascii() or not client.isdigit() or len(client) > 20):
-        raise ValueError('Telegram Login Client ID must contain digits only.')
     if result['customer_smtp_security'] not in {'starttls', 'ssl'}:
         raise ValueError('Choose STARTTLS or SSL for email.')
     try:
@@ -46,3 +42,20 @@ def validate(values):
     for flag in ('customer_site_enabled', 'customer_email_enabled', 'customer_email_notifications_enabled'):
         if result[flag] not in {'0', '1'}: raise ValueError('Choose enabled or disabled.')
     return result
+
+
+def product_image_url(value, *, strict=False):
+    value = str(value or '').strip()
+    if not value:
+        return ''
+    try:
+        parts = urlsplit(value)
+        if (len(value) <= 1024 and not any(c.isspace() or ord(c) < 32 or c == '\\' for c in value)
+                and parts.scheme == 'https' and parts.hostname and not parts.username
+                and parts.password is None and not parts.fragment and parts.port in {None, 443}):
+            return value
+    except ValueError:
+        pass
+    if strict:
+        raise ValueError('Enter a direct HTTPS image URL, or leave it blank to remove the image.')
+    return ''

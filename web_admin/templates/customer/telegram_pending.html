@@ -1,0 +1,26 @@
+{% extends 'customer/base.html' %}
+{% block content %}
+<section class="panel centered telegram-login">
+  <h1>{{ ct('Sign in with Telegram') }}</h1>
+  {% if login.state != 'expired' %}
+  <div data-telegram-challenge>
+    <p>{{ ct('Open Telegram and tap Start if prompted. When the bot asks for the code, reply with just these four digits.') }}</p>
+    <output class="telegram-code" aria-label="{{ ct('Your verification code') }}">{{ login.code }}</output>
+    <p>{{ ct('Keep this tab open. It will sign you in after you enter the correct code.') }}</p>
+    <a class="button telegram" href="{{ login.telegram_url }}" target="_blank" rel="noopener noreferrer">{{ ct('Open Telegram') }}</a>
+  </div>
+  <form method="post" action="{{ url_for('customer.telegram_status') }}" data-telegram-status
+    data-waiting="{{ ct('Waiting for Telegram…') }}"
+    data-incorrect="{{ ct('Incorrect code. Check it and try again in Telegram.') }}"
+    data-expired="{{ ct('This code expired or had too many wrong attempts. Start a new sign-in.') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <p class="muted telegram-feedback" data-telegram-feedback role="status">{{ ct('Incorrect code. Check it and try again in Telegram.') if login.state == 'incorrect' else ct('Waiting for Telegram…') }}</p>
+    <button class="button outline" data-telegram-check>{{ ct('Check sign-in') }}</button>
+    <a href="{{ url_for('customer.login') }}" class="button outline">{{ ct('Start over') }}</a>
+  </form>
+  {% else %}
+  <p>{{ ct('This code expired or had too many wrong attempts. Start a new sign-in.') }}</p>
+  <a class="button outline" href="{{ url_for('customer.login') }}">{{ ct('Start over') }}</a>
+  {% endif %}
+</section>
+{% endblock %}

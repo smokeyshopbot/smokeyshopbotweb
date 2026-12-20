@@ -2,7 +2,12 @@
 <div class="page-heading"><span class="eyebrow">{{ ct('YOUR PERSONAL SPACE') }}</span><h1>{{ ct('Account') }}</h1><p class="muted">{{ ct('Use either sign-in method to open the same account after linking.') }}</p></div>
 <div class="account-grid"><section class="panel"><h2>Telegram</h2>
 {% if account.telegram_id %}<span class="stock-badge">{{ ct('Connected') }}</span><p>{{ customer.username or account.telegram_id }}</p>{% else %}<p class="muted">{{ ct('Not connected') }}</p>{% endif %}
-<form method="post" action="{{ url_for('customer.telegram_begin') }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="button telegram">{{ ct('Connect with Telegram') }} ↗</button></form>
+{% if not account.telegram_id and site.bot_token %}
+<form method="post" action="{{ url_for('customer.telegram_begin') }}" data-telegram-launch>
+  <input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="button telegram">{{ ct('Connect with Telegram') }} ↗</button>
+  <p class="fine muted" data-telegram-launch-error data-retry="{{ ct('Telegram sign-in is not available right now. Please try again.') }}" hidden role="alert"></p>
+</form>
+{% endif %}
 <p class="muted fine">{{ ct('Connect your Telegram account. If the accounts have separate balances or history, you can review and confirm combining them after verification.') }}</p></section>
 <section class="panel"><h2>{{ ct('Email') }}</h2>
 {% if account.email %}<span class="stock-badge">{{ ct('Connected') }}</span><p>{{ account.email }}</p>{% for address in account.login_emails|default([]) %}{% if address != account.email %}<p>{{ address }}</p>{% endif %}{% endfor %}{% endif %}

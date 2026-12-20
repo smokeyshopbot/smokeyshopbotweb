@@ -1,0 +1,12 @@
+{% extends 'customer/base.html' %}
+{% block content %}
+<section class="panel centered">
+  <h1>{{ ct('Sign in with Telegram') }}</h1>
+  <p>{{ ct('Show your code here, then enter it in your private chat with the shop bot.') }}</p>
+  <form method="post" action="{{ url_for('customer.telegram_from_bot') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf }}">
+    <input type="hidden" name="ticket" value="{{ ticket }}">
+    <button class="button telegram">{{ ct('Show my code') }}</button>
+  </form>
+</section>
+{% endblock %}

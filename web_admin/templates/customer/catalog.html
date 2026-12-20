@@ -1,5 +1,38 @@
-{% extends 'customer/base.html' %}{% block content %}
-<section class="hero"><div><span class="eyebrow">{{ ct('THE DIGITAL GOOD STUFF') }}</span><h1>{{ ct('Your next upgrade, right here.') }}</h1><p>{{ ct('Explore services, choose your plan, and keep everything in one place.') }}</p><a class="button" href="#products">{{ ct('Shop') }} <span aria-hidden="true">→</span></a></div><div class="hero-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><div class="floating-tile tile-one"><b>{{ ct('play') }}</b><small>{{ ct('Something to watch.') }}</small></div><div class="floating-tile tile-two"><b>{{ ct('create') }}</b><small>{{ ct('Room for your ideas.') }}</small></div><div class="floating-tile tile-three"><b>{{ ct('explore') }}</b><small>{{ ct('A little more possibility.') }}</small></div></div></section>
-<section id="products"><div class="section-heading"><div><span class="eyebrow">{{ ct('PICK YOUR NEXT ESSENTIAL') }}</span><h2>{{ ct('Shop') }}</h2></div><form class="search" method="get"><label class="sr-only" for="search">{{ ct('Search products') }}</label><input id="search" name="q" value="{{ search }}" placeholder="{{ ct('Search products') }}"><button aria-label="{{ ct('Search products') }}">→</button></form></div><div class="product-grid">{% for product in products %}<article class="product-card"><div class="card-top"><span class="service-mark tone-{{ loop.index % 5 }}">{{ product.name[:2]|upper }}</span><span class="stock-badge {{ 'empty' if not product.available }}">{{ ct('Available now') if product.available else ct('Out of stock') }}</span></div><h3>{{ product.name }}</h3><p class="card-description">{{ product.description[:135] or ct('Your digital essentials, made simple.') }}</p><div class="card-bottom"><div><small>USDT</small><strong>{{ money(product.price_usdt) }}</strong></div><a class="card-link" href="{{ url_for('customer.product', product_id=product.id) }}" aria-label="{{ ct('View product') }}: {{ product.name }}">{{ ct('View product') }} <span>↗</span></a></div></article>{% else %}<div class="empty-state">{{ ct('Nothing here yet.') }}</div>{% endfor %}</div></section>
-{% if not account %}<section class="connect-banner"><div><h2>{{ ct('Keep your shopping in sync') }}</h2><p>{{ ct('Connect Telegram to access your existing bot wallet and orders, or use a verified email address.') }}</p></div><a class="button" href="{{ url_for('customer.login') }}">{{ ct('Sign in') }} →</a></section>{% endif %}
+{% extends 'customer/base.html' %}
+{% block content %}
+<section id="products">
+  <div class="section-heading catalog-heading">
+    <h1>{{ ct('Shop') }}</h1>
+    <form class="search" method="get">
+      <label class="sr-only" for="search">{{ ct('Search products') }}</label>
+      <input id="search" name="q" value="{{ search }}" placeholder="{{ ct('Search products') }}">
+      <button aria-label="{{ ct('Search products') }}">→</button>
+    </form>
+  </div>
+  <div class="product-grid">
+  {% for product in products %}
+    <article class="product-card">
+      <div class="card-top">
+        <div class="service-mark tone-{{ loop.index % 5 }}" data-service-mark>
+          {% if product.image_url %}<img src="{{ product.image_url }}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-shop-image>{% endif %}
+          <span {% if product.image_url %}class="mark-fallback"{% endif %}>{{ product.name[:2]|upper }}</span>
+        </div>
+        <span class="stock-badge {{ 'empty' if not product.available }}">{{ ct('Available now') if product.available else ct('Out of stock') }}</span>
+      </div>
+      <h2>{{ product.name }}</h2>
+      <p class="card-description">{{ product.description[:135] or ct('Your digital essentials, made simple.') }}</p>
+      <div class="card-bottom">
+        <div><small>USDT</small><strong>{{ money(product.price_usdt) }}</strong></div>
+        {% if product.available %}
+        <a class="button small" href="{{ url_for('customer.product', product_id=product.id, _anchor='checkout') }}" aria-label="{{ ct('Buy now') }}: {{ product.name }}">{{ ct('Buy now') }}</a>
+        {% else %}
+        <a class="button small outline" href="{{ url_for('customer.product', product_id=product.id, _anchor='checkout') }}" aria-label="{{ ct('Notify me') }}: {{ product.name }}">{{ ct('Notify me') }}</a>
+        {% endif %}
+      </div>
+    </article>
+  {% else %}
+    <div class="empty-state">{{ ct('Nothing here yet.') }}</div>
+  {% endfor %}
+  </div>
+</section>
 {% endblock %}

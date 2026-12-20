@@ -2,8 +2,11 @@
 import threading
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from utils.data_guard import work_guard, raw_database, DatabaseWritesPaused
 from utils.performance import monitor
+from utils.button_styles import STYLE_BUY
+from web_admin import broadcast_images, delivery_metrics
 import time
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -11,7 +14,7 @@ from datetime import datetime, timezone, timedelta
 from flask import flash, redirect, render_template, request, url_for, g
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, BulkWriteError
-from utils.notification_limits import NotificationDeferred, notification_slot, effective_rate
+from utils.notification_limits import NotificationDeferred, notification_slot, effective_rate, pace_transport, publish_pause
 
 STOCK_NOTICE_PRIORITY = 10
 JOB_SORT = [("priority", 1), ("created_at", 1), ("recipient_rank", 1)]
@@ -36,6 +39,7 @@ def ensure_delivery_indexes(db):
     db.delivery_jobs.create_index("expires_at", expireAfterSeconds=0)
     db.delivery_control.create_index("key", unique=True)
     db.delivery_control.create_index("expires_at", expireAfterSeconds=0)
+    db.broadcast_images.create_index("expires_at", expireAfterSeconds=0)
 
 
 def enqueue_job(db, kind, payload, *, job_id=None, parent_id=None, priority=5):
@@ -67,12 +71,15 @@ def bulk_count(db, payload):
     return db.users.count_documents(_bulk_query(payload))
 
 
-def _finish(db, job, fields):
+def _finish(db, job, fields, *, clear_intent=False):
     fields["updated_at"] = now()
     if fields.get("status") in {"done", "cancelled", "expanded"}:
         fields["expires_at"] = now() + timedelta(days=30)
+    unset = {"lease_until": "", "claim_token": ""}
+    if clear_intent:
+        unset["send_started_at"] = ""
     return db.delivery_jobs.update_one({"job_id": job["job_id"], "claim_token": job["claim_token"]},
-        {"$set": fields, "$unset": {"lease_until": "", "claim_token": ""}})
+        delivery_metrics.update(fields, unset=unset))
 
 
 def _sale_unavailable(db, payload):
@@ -132,6 +139,8 @@ def _expand_bulk(app, shop, job):
                  "stock_notice_started_at": job["created_at"],
                  "maintenance_policy": payload.get("maintenance_policy", "continue"), "bulk_recipient": True,
                  "admin_recipient": uid in payload.get("admin_ids", [])}
+        if payload.get('broadcast_image_id'):
+            child['broadcast_image_id'] = payload['broadcast_image_id']
         if payload.get('api_status_version'):
             child.update(api_status_version=payload['api_status_version'], api_audience=True)
         if payload.get('sale_id'):
@@ -268,8 +277,9 @@ def _deliver(app, shop, job):
             delay = status.get('retry_after_seconds')
             if delay is not None:
                 attempts = int(job.get('attempts', 0))
-                db.delivery_control.update_one({'key': 'telegram_pause'}, {'$max': {
-                    'until': now() + timedelta(seconds=max(1, float(delay)))}}, upsert=True)
+                publish_pause(db, delay)
+                if snapshot:
+                    snapshot.invalidate(('pause',))
             permanent = status.get('status_code') in {400, 401, 403, 404}
             _finish(db, job, {'status': 'failed' if permanent or attempts >= 5 else 'queued',
                 'attempts': attempts, 'error': status.get('error', 'Could not verify the announcement chat.'),
@@ -345,6 +355,7 @@ def _deliver(app, shop, job):
                              'error': 'Could not resolve the bot username for the link button.',
                              'next_attempt_at': now() + timedelta(seconds=30)})
             return
+        button = {}
         if payload.get('deep_link_poll_id'):
             from utils.survey import words
             label = words(payload.get('language', 'en'))['vote']
@@ -352,19 +363,48 @@ def _deliver(app, shop, job):
         else:
             label = shop.tr(payload.get('language', 'en'), 'channel_buy_product')
             link = 'product_' + payload['deep_link_product_id']
-        payload['reply_markup'] = {'inline_keyboard': [[{'text': label, 'url': 'https://t.me/' + username + '?start=' + link}]]}
+            button['style'] = STYLE_BUY
+        button.update(text=label, url='https://t.me/' + username + '?start=' + link)
+        payload['reply_markup'] = {'inline_keyboard': [[button]]}
     if job.get("acknowledged_at"):
         return _send_delivery(app, shop, job)
     try:
         snapshot = getattr(g, "delivery_snapshot", None)
-        with notification_slot(db, payload["chat_id"], group=bool(payload.get("group_recipient")),
-                               pause_loader=snapshot.pause if snapshot else None, reservation=job.get('_chat_reservation')):
-            return _send_delivery(app, shop, job)
+        image_id = payload.get('broadcast_image_id')
+        asset = broadcast_images.delivery(db, image_id, snapshot) if image_id else nullcontext(None)
+        pause_loader = snapshot.pause if snapshot else None
+        final_pause_loader = snapshot.cached_pause if snapshot else None
+        metrics = getattr(g, 'delivery_metrics', None)
+        waited = metrics.waited if metrics else None
+        with asset as photo:
+            with notification_slot(db, payload["chat_id"], group=bool(payload.get("group_recipient")),
+                    pause_loader=pause_loader, final_pause_loader=final_pause_loader, reservation=job.get('_chat_reservation'),
+                    before_start=lambda: _mark_send_started(db, job), waited=waited):
+                g.delivery_pace_again = lambda: pace_transport(db, pause_loader, final_pause_loader=final_pause_loader, waited=waited)
+                try:
+                    return _send_delivery(app, shop, job, photo=photo, intent_written=True)
+                finally:
+                    g.pop('delivery_pace_again', None)
+    except broadcast_images.BroadcastImageExpired as error:
+        _finish(db, job, {"status": "failed", "error": str(error), "retryable": False})
     except NotificationDeferred as error:
-        _finish(db, job, {"status": "queued", "next_attempt_at": now() + timedelta(seconds=error.retry_after)})
+        _finish(db, job, {"status": "queued", "next_attempt_at": now() + timedelta(seconds=error.retry_after)},
+                clear_intent=True)
 
 
-def _send_delivery(app, shop, job):
+def _mark_send_started(db, job):
+    payload = job["payload"]
+    fields = {"send_started_at": now()}
+    if payload.get("cleanup_previous_stock") or payload.get('announcement_chat_type') == 'channel':
+        fields["payload"] = payload
+    if job.get("stock_subscription_delivery"):
+        fields["stock_subscription_delivery"] = job["stock_subscription_delivery"]
+    result = db.delivery_jobs.update_one({"job_id": job["job_id"], "claim_token": job["claim_token"],
+        "status": "working", "lease_until": {"$gt": now()}}, {"$set": fields})
+    return bool(result.matched_count)
+
+
+def _send_delivery(app, shop, job, *, photo=None, intent_written=False):
     db, payload = app.db, job["payload"]
     from web_admin.notification_cleanup import expired, record_delete_outcome
     if job['kind'] == 'delete':
@@ -373,26 +413,23 @@ def _send_delivery(app, shop, job):
     if job['kind'] == 'delete' and not job.get('acknowledged_at') and expired(payload):
         error = 'Skipped: message is outside Telegram deletion window.'
         record_delete_outcome(db, payload, skipped=True, error=error)
-        _finish(db, job, {'status': 'cancelled', 'cleanup_unavailable': True, 'error': error})
+        _finish(db, job, {'status': 'cancelled', 'cleanup_unavailable': True, 'error': error}, clear_intent=True)
         return
     meta = payload.get("delivery_meta") or {}
-    group_post = job["kind"] == "text" and bool(payload.get("group_recipient"))
-    # Persist the fact that sending began. A process crash with no Telegram
-    # acknowledgement is flagged for review rather than silently sent again.
-    if not job.get("acknowledged_at"):
-        started_fields = {"send_started_at": now()}
-        if payload.get("cleanup_previous_stock") or payload.get('announcement_chat_type') == 'channel':
-            started_fields["payload"] = payload
-        intent = db.delivery_jobs.update_one({"job_id": job["job_id"], "claim_token": job["claim_token"],
-            "status": "working", "lease_until": {"$gt": now()}}, {"$set": started_fields})
-        if not intent.matched_count:
-            return  # A backup delay/recovery may have replaced this claim.
+    # The intent must be durable before Telegram is contacted. Normal workers
+    # write it before pacing; recovery of an accepted message skips the send.
+    if not intent_written and not job.get("acknowledged_at") and not _mark_send_started(db, job):
+        return
     if job.get("acknowledged_at"):
         status = {"ok": True, "result": job.get("telegram_result") or {}}
     elif job["kind"] == "document":
         status = shop._send_telegram_document_now(payload["chat_id"], payload["filename"], payload["content"], caption=payload.get("caption"))
     elif job["kind"] == "delete":
         status = shop.delete_telegram_messages_status(payload["chat_id"], payload.get('message_ids') or [payload["message_id"]])
+    elif photo is not None:
+        status = shop._send_broadcast_photo_now(payload["chat_id"], payload["text"], photo,
+            parse_mode=payload.get("parse_mode"), reply_markup=payload.get("reply_markup"),
+            **(payload.get("notification") or {}))
     else:
         notification = payload.get("notification", {})
         status = shop._send_telegram_message_now(payload["chat_id"], payload["text"], parse_mode=payload.get("parse_mode"),
@@ -405,13 +442,21 @@ def _send_delivery(app, shop, job):
         if not job.get("acknowledged_at"):
             acknowledged = now()
             db.delivery_jobs.update_one({"job_id": job["job_id"], "claim_token": job["claim_token"]},
-                {"$set": {"telegram_result": result, "acknowledged_at": acknowledged}})
+                delivery_metrics.update({"telegram_result": result, "acknowledged_at": acknowledged,
+                                         "ack_second": int(acknowledged.timestamp())}))
+            metrics = getattr(g, 'delivery_metrics', None)
+            if metrics:
+                metrics.reset()
             job.update(telegram_result=result, acknowledged_at=acknowledged)
         if job.get("stock_subscription_delivery"):
             from web_admin.stock_notifications import acknowledge_delivery
             acknowledge_delivery(db, job)
         snapshot = getattr(g, "delivery_snapshot", None)
-        if (snapshot and job['kind'] == 'text' and payload.get('bulk_recipient')
+        if payload.get('broadcast_image_id') and not isinstance(photo, str):
+            # Save the Telegram file ID after acknowledgement. If bookkeeping is
+            # interrupted, an acknowledged job can publish it without resending.
+            broadcast_images.remember(db, payload['broadcast_image_id'], result, snapshot)
+        if (snapshot and job['kind'] == 'text' and (payload.get('bulk_recipient') or payload.get('stock_subscription_id'))
                 and not payload.get('group_recipient') and not meta.get('order_id')):
             checked = getattr(g, 'delivery_user_profile', None)
             if checked and checked[0] == payload['chat_id']:
@@ -454,6 +499,10 @@ def _send_delivery(app, shop, job):
             record_delete_outcome(db, payload, deleted=True)
         _finish(db, job, {"status": "done", "error": ""})
         return
+    if status.get('deferred_seconds'):
+        _finish(db, job, {"status": "queued", "next_attempt_at": now() + timedelta(seconds=status['deferred_seconds'])},
+                clear_intent=True)
+        return
     attempts = int(job.get("attempts", 0)) + 1
     if job['kind'] == 'delete' and status.get('cleanup_skipped'):
         error = str(status.get('error', 'Telegram does not allow this deletion'))[:500]
@@ -466,18 +515,32 @@ def _send_delivery(app, shop, job):
         _finish(db, job, {'status': 'cancelled', 'cleanup_unavailable': True, 'error': error, 'attempts': attempts})
         return
     delay = status.get("retry_after_seconds")
-    permanent = status.get("blocked") or (status.get("status_code") in {400, 401, 403, 404})
-    unknown = job['kind'] != 'delete' and status.get("error_type") in {"ReadTimeout", "Timeout"}
-    if group_post:
-        unknown = unknown or bool(status.get('error_type')) or (status.get('status_code') or 0) >= 500
-    state = "review" if unknown else "failed" if permanent or attempts >= 5 else "queued"
+    code = status.get("status_code") or 0
+    if delay is None and code == 429:
+        delay = max(2, min(60, 2 ** min(attempts, 6)))
+    permanent = status.get("blocked") or code in {400, 401, 403, 404}
+    # Telegram has no client idempotency key. A lost response/5xx may mean
+    # delivery succeeded; retrying those automatically can duplicate a send.
+    unknown = job['kind'] != 'delete' and (
+        (status.get("error_type") and status["error_type"] != "ConnectTimeout") or code >= 500)
+    floods = int(job.get("flood_retries", 0))
     if delay is not None:
-        state = "queued"
+        floods += 1
+        publish_pause(db, delay)
+        snapshot = getattr(g, 'delivery_snapshot', None)
+        if snapshot:
+            snapshot.invalidate(('pause',))
+        state = "queued" if floods < 12 else "failed"
         attempts = int(job.get("attempts", 0))
-        db.delivery_control.update_one({"key": "telegram_pause"}, {"$max": {"until": now() + timedelta(seconds=max(1, float(delay)))}}, upsert=True)
-    _finish(db, job, {"status": state, "attempts": attempts, "error": str(status.get("error", "Delivery failed"))[:500],
-                     "next_attempt_at": now() + timedelta(seconds=max(1, float(delay)) if delay is not None else min(600, 10 * 2 ** attempts))})
-    db.delivery_jobs.update_one({"job_id": job["job_id"]}, {"$unset": {"send_started_at": ""}})
+    else:
+        state = "review" if unknown else "failed" if permanent or attempts >= 5 else "queued"
+    metrics = getattr(g, 'delivery_metrics', None)
+    if state == 'queued' and metrics:
+        metrics.retries += 1
+    _finish(db, job, {"status": state, "attempts": attempts, "flood_retries": floods, "retryable": not permanent,
+        "error": str(status.get("error", "Delivery failed"))[:500],
+        "next_attempt_at": now() + timedelta(seconds=max(1, float(delay)) if delay is not None else min(300, 2 ** min(attempts, 8)))},
+        clear_intent=state != "review")
     if job['kind'] == 'delete' and state == 'failed':
         record_delete_outcome(db, payload, error=status.get('error', 'Deletion failed'))
     if status.get("blocked") and not payload.get('group_recipient'):
@@ -497,7 +560,7 @@ def _recover_expired_jobs(db):
              "$unset": {"claim_token": "", "lease_until": ""}})
 
 
-def process_delivery_jobs(app, shop, *, limit=1, recover=True, exclude_cleanup=False, only_cleanup=False):
+def process_delivery_jobs(app, shop, *, limit=1, recover=True, exclude_cleanup=False, only_cleanup=False, only_generic=False):
     db = app.db
     if recover:
         _recover_expired_jobs(db)
@@ -513,9 +576,13 @@ def process_delivery_jobs(app, shop, *, limit=1, recover=True, exclude_cleanup=F
             query['kind'] = {'$ne': 'delete'}
         elif only_cleanup:
             query['kind'] = 'delete'
-        if g.get("delivery_background_busy") or (g.get("delivery_snapshot") is not None and monitor.background_busy()):
-            query["priority"] = {"$lte": 5}
+        if only_generic:
+            from web_admin.delivery_claims import BATCH_MATCH
+            query['$nor'] = [BATCH_MATCH]
         snapshot = getattr(g, "delivery_snapshot", None)
+        if snapshot:
+            if (ceiling := admission_priority(snapshot)) is not None:
+                query["priority"] = {"$lte": ceiling}
         pause = snapshot.pause() if snapshot else db.delivery_control.find_one({"key": "telegram_pause"}) or {}
         if pause.get("until") and pause["until"].replace(tzinfo=timezone.utc) > now():
             if only_cleanup:
@@ -531,7 +598,24 @@ def process_delivery_jobs(app, shop, *, limit=1, recover=True, exclude_cleanup=F
     return processed
 
 
+def admission_priority(snapshot):
+    # Self-generated command volume alone must not switch restock workers
+    # on and off. Keep the hard protection for foreground load, slow Mongo,
+    # and unfinished acknowledgement records.
+    if snapshot.bookkeeping_count() >= 200:
+        return 5
+    pressure = monitor.pressure()['reason']
+    if pressure == 'Database command budget':
+        return STOCK_NOTICE_PRIORITY
+    return 5 if pressure or monitor.background_busy() else None
+
+
 def run_claimed_job(app, shop, job):
+    with delivery_metrics.measure():
+        return _run_measured_job(app, shop, job)
+
+
+def _run_measured_job(app, shop, job):
     db = app.db
     stop_heartbeat = threading.Event()
     def heartbeat():
@@ -563,7 +647,7 @@ def run_claimed_job(app, shop, job):
 
 class DeliveryPool:
     """A rolling pool: one slow recipient never holds up the next whole batch."""
-    def __init__(self, app, shop, *, workers=12):
+    def __init__(self, app, shop, *, workers=16):
         self.app, self.shop, self.workers = app, shop, workers
         self.executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="telegram-delivery")
         self.pending = set()
@@ -582,11 +666,10 @@ class DeliveryPool:
         from web_admin.delivery_snapshot import DeliverySnapshot
         self.snapshot = DeliverySnapshot(app.db, shop)
 
-    def _run_one(self):
+    def _run_one(self, only_generic=False):
         with self.app.app_context(), work_guard(self.app.db):
             g.delivery_snapshot = self.snapshot
-            g.delivery_background_busy = monitor.background_busy()
-            return process_delivery_jobs(self.app, self.shop, recover=False, limit=3, exclude_cleanup=True)
+            return process_delivery_jobs(self.app, self.shop, recover=False, limit=3, exclude_cleanup=True, only_generic=only_generic)
 
     def _run_cleanup(self):
         with self.app.app_context(), work_guard(self.app.db):
@@ -694,7 +777,8 @@ class DeliveryPool:
                     self.app.logger.exception("Delivery worker failed")
         # Avoid exhausting Atlas Free with background claims/retry churn. All
         # admitted deliveries finish normally; queued jobs remain durable.
-        busy = monitor.background_busy() or self.snapshot.bookkeeping_count() >= 200
+        ceiling = admission_priority(self.snapshot)
+        busy = ceiling is not None
         if busy and (self.pending or self.snapshot.bookkeeping_count()) and time.monotonic() - self.last_pressure_log >= 30:
             pressure = monitor.pressure()
             self.app.logger.info("Notification queue backoff: %s; database commands=%s/s, interactive=%s/s; configured cap=%s/s",
@@ -712,34 +796,41 @@ class DeliveryPool:
             return
         self.last_probe = time.monotonic()
         query = {"status": "queued", "next_attempt_at": {"$lte": now()}, 'kind': {'$ne': 'delete'}}
-        if busy:
-            # Paid delivery/stock work keeps progressing; routine bulk children
-            # wait for database headroom instead of competing with navigation.
-            query['priority'] = {'$lte': 5}
+        if ceiling is not None:
+            query["priority"] = {"$lte": ceiling}
         ready = list(self.app.db.delivery_jobs.find(query, {'kind': 1, 'payload.chat_id': 1,
             'payload.product_name': 1, 'payload.cleanup_previous_stock': 1, 'payload.stock_subscription_id': 1,
             'payload.bulk_recipient': 1, 'payload.group_recipient': 1, 'payload.delivery_meta.order_id': 1})
-            .sort(JOB_SORT).limit(room * 3))
+            .sort(JOB_SORT).limit(room * 4))
         if not ready:
             cleaning = self._maybe_cleanup(busy)
             self.poll_interval = .25 if cleaning or busy else min(2.0, self.poll_interval * 2)
             return
-        self.poll_interval = 0.25
+        self.poll_interval = 0.10
         pause = self.snapshot.pause()
         if pause.get('until') and pause['until'].replace(tzinfo=timezone.utc) > now():
             ready = [job for job in ready if job['kind'] in {'bulk', 'stock_work'}]
         from web_admin.delivery_claims import eligible, claim_notices
-        if ready and all(eligible(row) for row in ready):
-            with self.app.app_context(), work_guard(self.app.db):
-                claimed = claim_notices(self.app.db, ready, self.snapshot, JOB_SORT)
-            # Do not fetch profiles/preferences for jobs another dispatcher owns.
-            # One bounded read serves all slices in this accepted batch.
+        batchable = [row for row in ready if eligible(row)]
+        ordinary = len(ready) - len(batchable)
+        if batchable:
+            # A mixed page no longer makes every restock recipient take the
+            # single-claim path. If the head job needs it, keep a slot for the
+            # priority-ordered slow path while the rest remain batch claims.
+            generic_slots = min(room, 1) if ordinary and (room > 1 or not eligible(ready[0])) else 0
+            for _ in range(generic_slots):
+                self.pending.add(self.executor.submit(self._run_one, True))
+            selected = batchable[:(room - generic_slots) * 4]
+            if not selected:
+                return
+            with self.app.app_context(), work_guard(self.app.db, wait=False):
+                claimed = claim_notices(self.app.db, selected, self.snapshot, JOB_SORT)
             try:
                 self.snapshot.prefetch_users(claimed)
             except Exception:
                 self.app.logger.exception('Notification batch prefetch failed; continuing with per-job checks')
-            for start in range(0, len(claimed), 3):
-                self.pending.add(self.executor.submit(self._run_notice_slice, claimed[start:start+3]))
+            for start in range(0, len(claimed), 4):
+                self.pending.add(self.executor.submit(self._run_notice_slice, claimed[start:start+4]))
             return
         for _ in range(min(room, (len(ready) + 2) // 3)):
             self.pending.add(self.executor.submit(self._run_one))
@@ -769,7 +860,7 @@ def start_delivery_worker(app, shop):
     app.config["DELIVERY_WORKER_STARTED"] = True
     pool = DeliveryPool(app, shop)
     app.delivery_pool = pool
-    app.logger.info("Notification delivery build54 enabled; shared cap=%s messages/second", effective_rate(app.db))
+    app.logger.info("Notification delivery build59 enabled; shared cap=%s messages/second", effective_rate(app.db))
     def worker():
         while True:
             try:
@@ -808,8 +899,9 @@ def register_delivery_routes(app, shop):
                 window = windows.get(job['job_id']) or []
                 if values['acknowledged'] > 1 and window:
                     first, last = min(window), max(window)
-                    end = now() if values['waiting'] else last
-                    job['send_rate'] = round((values['acknowledged'] - 1) / max(.001, (end - first).total_seconds()), 1)
+                    span = (last - first).total_seconds()
+                    if span > 0:
+                        job['send_rate'] = round((values['acknowledged'] - 1) / span, 1)
                 job['counts'] = values
         pressure = monitor.pressure()
         pause = app.db.delivery_control.find_one({'key': 'telegram_pause'}) or {}
@@ -833,7 +925,8 @@ def register_delivery_routes(app, shop):
                  else {"parent_id": job_id} if job["kind"] in {'bulk', 'cleanup'} else {"job_id": job_id})
         total = app.db.delivery_jobs.count_documents(query)
         rows = list(app.db.delivery_jobs.find(query).sort("created_at", 1).skip((page - 1) * 50).limit(50))
-        return render_template("delivery_job_detail.html", job=job, rows=rows, total=total, page=page)
+        summary = delivery_metrics.campaign_summary(app.db, job, shop._parse_utc_dt, now) if job["kind"] != "cleanup" else None
+        return render_template("delivery_job_detail.html", job=job, rows=rows, total=total, page=page, summary=summary)
 
     @app.post("/delivery-queue/<job_id>/retry")
     @shop.login_required
@@ -848,12 +941,23 @@ def register_delivery_routes(app, shop):
                     {'$set': {'status': 'cancelled', 'cleanup_unavailable': True, 'expires_at': now() + timedelta(days=30)}})
                 flash('Telegram does not allow this deletion. It was skipped and will not be retried.', 'info')
                 return redirect(url_for('delivery_queue'))
-        if job and job["kind"] in {'bulk', 'cleanup'}:
+        if not job:
+            from flask import abort
+            abort(404)
+        if job["kind"] == 'bulk':
+            query = {"parent_id": job_id, "status": "failed"}
+        elif job["kind"] == 'cleanup':
             query = {"parent_id": job_id, "status": {"$in": ["failed", "review"]}}
+        elif job.get('status') == 'review' and job['kind'] != 'delete':
+            if request.form.get('confirmed_missing') != '1':
+                flash("Verify that the delivery did not arrive before retrying this recipient.", "warning")
+                return redirect(url_for("delivery_queue"))
+            query = {"job_id": job_id, "status": "review"}
         else:
             query = {"job_id": job_id, "status": {"$in": ["failed", "review"]}}
-        query['cleanup_unavailable'] = {'$ne': True}
-        app.db.delivery_jobs.update_many(query, {"$set": {"status": "queued", "attempts": 0, "next_attempt_at": now()},
-            "$unset": {"send_started_at": "", "error": ""}})
-        flash("Failed deliveries queued for retry. Completed deliveries are not resent.", "info")
+        query.update(cleanup_unavailable={'$ne': True}, retryable={'$ne': False},
+                     acknowledged_at={'$exists': False})
+        changed = app.db.delivery_jobs.update_many(query, {"$set": {"status": "queued", "attempts": 0, "flood_retries": 0, "next_attempt_at": now()},
+            "$inc": {"metrics.retries": 1}, "$unset": {"send_started_at": "", "error": ""}})
+        flash(f"{changed.modified_count} deliveries queued. Uncertain broadcasts require individual review.", "info")
         return redirect(url_for("delivery_queue"))

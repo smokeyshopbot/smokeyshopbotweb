@@ -2,8 +2,12 @@
 {% block title %}{{ product.name }} · {{ site.customer_site_name }}{% endblock %}
 {% block content %}
 <a class="back-link" href="{{ url_for('customer.index') }}">← {{ ct('Back to shop') }}</a>
-<div class="product-layout"><section class="product-info"><span class="service-mark large tone-1">{{ product.name[:2]|upper }}</span><span class="eyebrow">{{ ct('YOUR NEXT ESSENTIAL') }}</span><h1>{{ product.name }}</h1><span class="stock-badge {{ 'empty' if available < 1 }}">{{ available }} {{ ct('Available now') }}</span><h2>{{ ct('Description') }}</h2><blockquote class="description">{{ description or ct('Choose your quantity and payment method.') }}</blockquote></section>
-<aside class="checkout panel"><h2>{{ ct('Order') }}</h2>{% if account %}
+<div class="product-layout"><section class="product-info">
+<div class="service-mark large tone-1" data-service-mark>
+  {% if image_url %}<img src="{{ image_url }}" alt="" referrerpolicy="no-referrer" decoding="async" data-shop-image>{% endif %}
+  <span {% if image_url %}class="mark-fallback"{% endif %}>{{ product.name[:2]|upper }}</span>
+</div><span class="eyebrow">{{ ct('YOUR NEXT ESSENTIAL') }}</span><h1>{{ product.name }}</h1><span class="stock-badge {{ 'empty' if available < 1 }}">{{ available }} {{ ct('Available now') }}</span><h2>{{ ct('Description') }}</h2><blockquote class="description">{{ description or ct('Choose your quantity and payment method.') }}</blockquote></section>
+<aside class="checkout panel" id="checkout"><h2>{{ ct('Order') }}</h2>{% if account %}
 <form method="post" action="{{ url_for('customer.buy', product_id=product_id) }}" data-checkout>
 <input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="checkout_token" value="{{ checkout_token }}">
 <input type="hidden" name="expected_price" value="{{ product.price_usdt }}" data-expected-price>

@@ -198,7 +198,8 @@ def telegram_call(db, token, method, *, data, files=None):
         if payload.get("ok"): return payload["result"]
         if payload.get("error_code") == 429:
             seconds = int((payload.get("parameters") or {}).get("retry_after", 60))
-            raw_database(db).delivery_control.update_one({"key": "telegram_pause"}, {"$set": {"until": now() + timedelta(seconds=seconds)}}, upsert=True)
+            from utils.notification_limits import publish_pause
+            publish_pause(raw_database(db), seconds)
             raise RuntimeError("Telegram is rate limited; backup will retry later")
         raise RuntimeError(f"Telegram rejected backup operation ({payload.get('error_code', result.status_code)}). Check bot permissions and group ID.")
     raise RuntimeError("Telegram backup upload failed")

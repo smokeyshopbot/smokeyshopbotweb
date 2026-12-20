@@ -18,11 +18,14 @@ from web_admin.api_runtime import ApiRuntime, invalidate as invalidate_api_runti
 from web_admin.api_maintenance import status as api_status, register_routes as register_api_maintenance_routes
 from web_admin.promotions import register_promotions
 from web_admin.customer_portal import register as register_customer_portal
-from web_admin.customer_settings import DEFAULTS as CUSTOMER_DEFAULTS, SECRETS as CUSTOMER_SECRETS, validate as validate_customer_settings
+from web_admin.customer_settings import DEFAULTS as CUSTOMER_DEFAULTS, SECRETS as CUSTOMER_SECRETS, validate as validate_customer_settings, product_image_url
 from utils.customer_accounts import website_only_id
+from utils.button_styles import STYLE_BUY
 from web_admin.emoji_usage import EMOJI_USAGE
 from web_admin.history_pages import page as history_page
 from web_admin.telegram_http import post as telegram_post
+from web_admin.broadcast_emojis import BroadcastEmojis
+from web_admin import broadcast_images
 from utils.notification_limits import RATE_KEY, BACKGROUND_MESSAGES_PER_SECOND, validate_rate, invalidate_rate
 from web_admin.admin_security import install as install_admin_security, DEFAULT_PATH as DEFAULT_ADMIN_PATH
 from web_admin.domain_routing import DEFAULTS as DOMAIN_DEFAULTS, ROUTING_KEYS
@@ -49,8 +52,8 @@ from typing import Any, Callable
 from urllib.parse import parse_qsl, urlsplit
 
 import requests
-from utils.premium_emojis import DEFAULTS as EMOJI_DEFAULTS, EMOJI_CHOICES, mapping as premium_mapping, form_settings as premium_form_settings, transform_payload, emoji_rejected, plain_product_payload, multipart_data, file_positions, rewind_files
-from utils.message_emojis import plain_text as message_emoji_text, validate as validate_message_emojis
+from utils.premium_emojis import DEFAULTS as EMOJI_DEFAULTS, EMOJI_CHOICES, mapping as premium_mapping, form_settings as premium_form_settings, transform_payload, emoji_rejected, plain_product_payload, multipart_data, file_positions, rewind_files, broadcast_html
+from utils.message_emojis import TOKEN as MESSAGE_EMOJI_TOKEN, plain_text as message_emoji_text, validate as validate_message_emojis
 from bson import ObjectId
 from web_admin.vendor_catalog import register_vendor_catalog_routes
 from web_admin.group_announcements import DEFAULTS as GROUP_DEFAULTS, BOOL_KEYS as GROUP_BOOL_KEYS, validate as validate_group_announcements, enqueue_notice
@@ -857,6 +860,7 @@ def ensure_browsing_indexes(db):
 
 def create_app() -> Flask:
     app = Flask(__name__)
+    app.extensions['broadcast_emojis'] = BroadcastEmojis()
     app.jinja_env.filters['message_emoji_text'] = message_emoji_text
     app.db = GuardedDatabase(_connect_db())  # type: ignore[attr-defined]
     remove_obsolete_state(app.db)
@@ -1089,7 +1093,7 @@ def _connect_db():
         serverSelectionTimeoutMS=_env_int("MONGO_SERVER_SELECTION_TIMEOUT_MS", 10000, minimum=3000, maximum=60000),
         connectTimeoutMS=_env_int("MONGO_CONNECT_TIMEOUT_MS", 10000, minimum=3000, maximum=60000),
         socketTimeoutMS=_env_int("MONGO_SOCKET_TIMEOUT_MS", 20000, minimum=5000, maximum=120000),
-        maxPoolSize=_env_int("MONGO_MAX_POOL_SIZE", 10, minimum=1, maximum=100),
+        maxPoolSize=_env_int("MONGO_MAX_POOL_SIZE", 20, minimum=1, maximum=100),
     )
     return client[db_name]
 
@@ -3587,6 +3591,30 @@ def register_routes(app: Flask) -> None:
         flash("Product premium emoji saved.", "success")
         return redirect(url_for("product_manage", name=product["name"]))
 
+    @app.post("/products/<path:name>/website-image")
+    @login_required
+    @owner_required
+    @csrf_required
+    def update_product_website_image(name: str):
+        product = app.db.products.find_one({"name": name_regex(name)}, {"name": 1})
+        if not product:
+            abort(404)
+        try:
+            image_url = product_image_url(request.form.get("website_image_url"), strict=True)
+        except ValueError as error:
+            flash(str(error), "error")
+        else:
+            change = {"$set": {"updated_at": utcnow()}}
+            if image_url:
+                change["$set"]["website_image_url"] = image_url
+            else:
+                change["$unset"] = {"website_image_url": ""}
+            app.db.products.update_one({"_id": product["_id"]}, change)
+            app.api_runtime.catalog.clear()
+            log_admin_action(app.db, "product_website_image_saved", product["name"])
+            flash("Product image saved." if image_url else "Product image removed.", "success")
+        return redirect(url_for("product_manage", name=product["name"]))
+
     @app.post("/products/<path:name>/stock-manager-rates")
     @login_required
     @owner_required
@@ -5129,7 +5157,7 @@ def register_routes(app: Flask) -> None:
             log_admin_action(app.db, "direct_message_skipped_maintenance", f"user={telegram_user_display(app.db, user_id, user.get('username'))}")
             flash("Maintenance mode is ON. Direct user message skipped for this normal user and not queued.", "info")
             return redirect(url_for("user_detail", user_id=user_id))
-        prefix = admin_panel_message_prefix("direct", lang)
+        prefix = "💬 Mensaje del admin:" if normalized_lang == "es" else "💬 Message from admin:"
         status = send_telegram_message_status(user_id, f"{prefix}\n\n{message}")
         ok = bool(status.get("ok"))
         if ok:
@@ -6097,6 +6125,11 @@ def register_routes(app: Flask) -> None:
         flash(f"Payment {ref_id} approved and completed.", "success")
         return redirect(url_for("payments"))
 
+    @app.before_request
+    def limit_broadcast_upload():
+        if request.endpoint == 'broadcast_submit' and (request.content_length or 0) > broadcast_images.MAX_UPLOAD_BYTES + 128 * 1024:
+            abort(413, 'Choose an image up to 5 MB.')
+
     @app.get("/broadcast")
     @login_required
     def broadcast_form():
@@ -6130,15 +6163,26 @@ def register_routes(app: Flask) -> None:
             return redirect(url_for("broadcast_form"))
         maintenance = get_setting(app.db, "maintenance_mode", False)
         admins = get_admin_ids(app.db)
-        payload = {"texts": {}, "parse_mode": "Markdown", "admin_ids": admins, "maintenance_policy": "skip",
+        payload = {"texts": {"en": message_en, "es": message_es},
+            "parse_mode": "Markdown", "admin_ids": admins, "maintenance_policy": "skip",
             "notification": {"notification_type": "broadcast", "notification_batch_id": new_notification_batch_id("broadcast"),
                 "notification_title": "Broadcast", "notification_source": "web_admin_broadcast"}}
-        for lang in ("en", "es"):
-            message = choose_admin_text_for_language(message_en, message_es, lang)
-            payload["texts"][lang] = f"{admin_panel_message_prefix('broadcast', lang)}\n\n{message}" if message else ""
+        upload = request.files.get('image')
+        if upload and upload.filename:
+            try:
+                payload['texts'] = {lang: broadcast_images.format_caption(text) if text else ''
+                                    for lang, text in payload['texts'].items()}
+                content = broadcast_images.image_bytes(upload)
+            except ValueError as error:
+                flash(str(error), 'error')
+                return redirect(url_for('broadcast_form'))
+            image_id = payload['notification']['notification_batch_id']
+            broadcast_images.stage(app.db, image_id, content)
+            payload.update(broadcast_image_id=image_id, parse_mode='HTML')
         if maintenance:
             payload["recipient_ids"] = admins
         count = bulk_count(app.db, payload)
+        payload["estimated_recipients"] = count
         enqueue_bulk(app.db, payload)
         if not maintenance:
             enqueue_notice(app.db, sys.modules[__name__], payload, 'broadcast')
@@ -9208,27 +9252,6 @@ def get_user_language_sync(db, user_id: int | str | None) -> str:
     return lang_from_user(user)
 
 
-def choose_admin_text_for_language(message_en: str, message_es: str, lang: str | None) -> str:
-    """Choose only the admin-written text matching the user's language.
-
-    This is used for broadcasts. Leaving a language's field empty means users
-    with that selected language are skipped; there is no cross-language fallback.
-    The admin's exact text is not machine-translated or modified.
-    """
-    en = (message_en or "").strip()
-    es = (message_es or "").strip()
-    if normalize_lang(lang) == "es":
-        return es
-    return en
-
-
-def admin_panel_message_prefix(kind: str, lang: str | None) -> str:
-    language = normalize_lang(lang)
-    if kind == "broadcast":
-        return "📢 *Mensaje general:*" if language == "es" else "📢 *Broadcast Message:*"
-    return "💬 Mensaje del admin:" if language == "es" else "💬 Message from admin:"
-
-
 PAYMENT_SETTINGS_KEY = "payment_settings"
 
 DEFAULT_PAYMENT_SETTINGS = {
@@ -9912,6 +9935,7 @@ def _products_with_stock_counts(db, query: dict[str, Any], *, include_stock_item
         "created_at": 1,
         "shop_order": 1,
         "premium_emoji_id": 1,
+        "website_image_url": 1,
         "low_stock_threshold": 1,
         "min_order_quantity": 1,
         "max_order_quantity": 1,
@@ -11401,7 +11425,7 @@ def _is_telegram_delivery_block_response(status_code: int | None, description: s
 
 def product_notify_markup(product_name: str, lang: str = "en", product_id: Any | None = None) -> dict:
     callback_data = f"product_id:{product_id}" if product_id else f"product:{product_name}"
-    return {"inline_keyboard": [[{"text": tr(lang, "btn_buy_now"), "callback_data": callback_data}]]}
+    return {"inline_keyboard": [[{"text": tr(lang, "btn_buy_now"), "callback_data": callback_data, "style": STYLE_BUY}]]}
 
 def _product_notification_key(product_name: Any) -> str:
     return str(product_name or "").strip().lower()
@@ -11471,6 +11495,7 @@ def notify_active_users(
     elif not include_admins:
         payload["exclude_ids"] = admin_ids
     count = bulk_count(db, payload)
+    payload["estimated_recipients"] = count
     if not admin_only:
         category = {'new_stock': 'stock', 'new_product': 'products', 'price_drop': 'prices'}.get(notification_type)
         if category:
@@ -11590,10 +11615,28 @@ def _send_telegram_message_now(chat_id, text, parse_mode=None, reply_markup=None
     payload = {"chat_id": chat_id if str(chat_id).startswith('@') else int(chat_id), "text": text}
     if parse_mode: payload["parse_mode"] = parse_mode
     if reply_markup: payload["reply_markup"] = reply_markup
+    if notification.get('notification_type') == 'broadcast' and MESSAGE_EMOJI_TOKEN.search(text):
+        if str(parse_mode).lower() == 'markdown':
+            payload.update(text=broadcast_html(text), parse_mode='HTML')
+        context = (notification.get('notification_batch_id') or '', notification.get('notification_target_kind') or 'customer')
+        return _telegram_http_result('sendMessage', payload, broadcast_context=context)
     return _telegram_http_result("sendMessage", payload)
 
 
-def _telegram_http_result(method, payload, files=None):
+def _send_broadcast_photo_now(chat_id, caption, photo, parse_mode=None, reply_markup=None, **notification):
+    payload = {'chat_id': chat_id if str(chat_id).startswith('@') else int(chat_id), 'caption': caption}
+    if parse_mode: payload['parse_mode'] = parse_mode
+    if reply_markup: payload['reply_markup'] = reply_markup
+    files = None
+    if isinstance(photo, str):
+        payload['photo'] = photo
+    else:
+        files = {'photo': ('broadcast.jpg', photo, 'image/jpeg')}
+    context = (notification.get('notification_batch_id') or '', notification.get('notification_target_kind') or 'customer')
+    return _telegram_http_result('sendPhoto', payload, files, broadcast_context=context)
+
+
+def _telegram_http_result(method, payload, files=None, *, broadcast_context=None):
     if website_only_id(payload.get('chat_id')):
         return {'ok': False, 'blocked': False, 'error': 'Email-only customer; no Telegram destination.'}
     settings = getattr(g, "delivery_secret_settings", None)
@@ -11603,23 +11646,99 @@ def _telegram_http_result(method, payload, files=None):
     if not token:
         return {"ok": False, "error": "Bot token is not configured"}
     try:
+        def post(which, **kwargs):
+            def request_now():
+                return telegram_post(f"https://api.telegram.org/bot{token}/{which}", **kwargs)
+            metrics = getattr(g, 'delivery_metrics', None)
+            return metrics.timed_http(request_now) if metrics and which == method and which.startswith('send') else request_now()
+
         rendered, changed = transform_payload(method, payload, settings)
         positions = file_positions(files)
         if files and positions is None:
             rendered, changed = plain_product_payload(method, payload), False
+        expected_emojis = 0
+        looked_up_emoji = False
+        output_field = 'caption' if method == 'sendPhoto' else 'text'
+        entity_field = 'caption_entities' if output_field == 'caption' else 'entities'
+        if broadcast_context is not None and changed and rendered.get('parse_mode') == 'HTML':
+            batch, target = broadcast_context
+            emoji_cache = current_app.extensions['broadcast_emojis']
+
+            def fetch(ids):
+                nonlocal looked_up_emoji
+                looked_up_emoji = True
+                response = post('getCustomEmojiStickers', json={'custom_emoji_ids': ids}, timeout=(2, 2))
+                if response.status_code == 429 and getattr(g, 'delivery_pace_again', None):
+                    from utils.notification_limits import publish_pause
+                    try:
+                        delay = (response.json().get('parameters') or {}).get('retry_after', 2)
+                        delay = float(delay)
+                    except (ValueError, TypeError, AttributeError):
+                        delay = 2
+                    publish_pause(current_app.db, delay)
+                    snapshot = getattr(g, 'delivery_snapshot', None)
+                    if snapshot:
+                        snapshot.invalidate(('pause',))
+                if response.ok and response.content:
+                    metadata = response.json()
+                    if isinstance(metadata, dict) and metadata.get('ok'):
+                        return metadata.get('result')
+                return None
+
+            text, expected_emojis, missing = emoji_cache.prepare(rendered[output_field], token, fetch)
+            rendered = {**rendered, output_field: text}
+            changed = bool(expected_emojis)
+            if missing:
+                emoji_cache.warn_once(current_app.logger, batch, target, 'missing',
+                    'Broadcast %s (%s): Telegram did not recognize %d custom emoji ID(s); used their individual fallbacks.',
+                    batch, target, missing)
+
         def request_args(data):
             if not files:
                 return {'json': data}
             return {'data': multipart_data(data), 'files': files}
+        def pace_extra_request():
+            pace_again = getattr(g, 'delivery_pace_again', None)
+            if pace_again:
+                from utils.notification_limits import NotificationDeferred
+                try:
+                    pace_again()
+                except NotificationDeferred as delay:
+                    return {'ok': False, 'deferred_seconds': delay.retry_after, 'error': 'Waiting for Telegram pacing'}
+            return None
+
+        # The first metadata lookup can run long after the original ticket.
+        # It is not a message send; take a fresh ticket for the actual send.
+        if looked_up_emoji and (deferred := pace_extra_request()):
+            return deferred
         kwargs = request_args(rendered)
-        response = telegram_post(f"https://api.telegram.org/bot{token}/{method}", timeout=30 if files else 15, **kwargs)
+        response = post(method, timeout=30 if files else 15, **kwargs)
         body = response.json() if response.content else {}
         if changed and response.status_code in {400, 403} and emoji_rejected(body.get('description', '')):
+            if expected_emojis:
+                reason = 'message entity formatting' if 'parse entities' in str(body.get('description', '')).lower() else 'custom emoji eligibility or validity'
+                emoji_cache.warn_once(current_app.logger, batch, target, 'rejected',
+                    'Broadcast %s (%s): Telegram rejected premium emojis (%s, HTTP %d); retrying with regular emojis.',
+                    batch, target, reason, response.status_code)
+                expected_emojis = 0
             rewind_files(positions or [])
-            response = telegram_post(f"https://api.telegram.org/bot{token}/{method}", timeout=30 if files else 15, **request_args(plain_product_payload(method, payload)))
+            if (deferred := pace_extra_request()):
+                return deferred
+            metrics = getattr(g, 'delivery_metrics', None)
+            if metrics:
+                metrics.retries += 1
+            response = post(method, timeout=30 if files else 15, **request_args(plain_product_payload(method, payload)))
             body = response.json() if response.content else {}
         if response.ok and body.get("ok"):
-            return {"ok": True, "result": body.get("result") or {}, "blocked": False}
+            result = body.get('result') or {}
+            if expected_emojis and isinstance(result, dict) and result.get('message_id'):
+                retained = sum(isinstance(entity, dict) and entity.get('type') == 'custom_emoji'
+                               for entity in (result.get(entity_field) or []))
+                if retained < expected_emojis:
+                    emoji_cache.warn_once(current_app.logger, batch, target, 'stripped',
+                        'Broadcast %s (%s): Telegram delivered the message but kept %d of %d custom emojis.',
+                        batch, target, retained, expected_emojis)
+            return {"ok": True, "result": result, "blocked": False}
         error = str(body.get("description") or "Telegram rejected the request")
         return {"ok": False, "error": error, "status_code": response.status_code,
                 "retry_after_seconds": (body.get("parameters") or {}).get("retry_after"),

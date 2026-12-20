@@ -21,6 +21,10 @@ class DeliverySnapshot:
         self.chat_releases = {}
 
     def _ttl(self, key):
+        if key[0] == 'pause':
+            return 0.10  # Coalesce shared pause reads across ready workers.
+        if key[0] == 'broadcast_image':
+            return 2.0
         return self.recipient_ttl if key[0] in {'user', 'subscription'} else self.ttl
 
     def _prune(self, current):
@@ -85,6 +89,12 @@ class DeliverySnapshot:
 
     def pause(self):
         return self.get(("pause",), lambda: self.db.delivery_control.find_one({"key": "telegram_pause"}) or {})
+
+    def cached_pause(self):
+        # Never start a fresh Mongo round trip in a 40ms send window.
+        with self.lock:
+            row = self.rows.get(('pause',))
+            return row[1] if row else {}
 
     def invalidate(self, key):
         with self.lock:
@@ -152,10 +162,11 @@ class DeliverySnapshot:
                  if j.get('payload', {}).get('cleanup_previous_stock') and not j.get('payload', {}).get('stock_subscription_id')}
         names.discard(None)
         from utils.stock_subscriptions import subscription_id
-        watch_ids = {subscription_id(p['_id'], j['payload']['chat_id'])
+        watch_ids = {j['payload']['stock_subscription_id'] for j in jobs if j['payload'].get('stock_subscription_id')}
+        watch_ids.update(subscription_id(p['_id'], j['payload']['chat_id'])
                      for name in names if (p := self.product(name))
                      for j in jobs if j.get('payload', {}).get('product_name') == name
-                     and j.get('payload', {}).get('chat_id') in ids}
+                     and j.get('payload', {}).get('chat_id') in ids)
         def watches(keys):
             rows = {r['_id']: r for r in self.db.stock_subscriptions.find(
                 {'_id': {'$in': [key[1] for key in keys]}})}

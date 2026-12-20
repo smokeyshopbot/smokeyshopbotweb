@@ -8,7 +8,7 @@
     Target users: {{ active_users }} active user(s).
     English/default: {{ active_users_by_language.en or 0 }}{% if spanish_enabled %}, Spanish: {{ active_users_by_language.es or 0 }}{% endif %}.
   </p>
-  <form method="post" action="{{ url_for('broadcast_submit') }}" class="stacked-form" id="broadcast-send-form">
+  <form method="post" enctype="multipart/form-data" action="{{ url_for('broadcast_submit') }}" class="stacked-form" id="broadcast-send-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="bilingual-field-grid">
       <label>English message
@@ -22,6 +22,10 @@
       </label>
       {% endif %}
     </div>
+    <label>Image (optional)
+      <input type="file" name="image" accept="image/jpeg,image/png,image/webp">
+      <span class="muted">JPEG, PNG, or WebP, up to 5 MB. Your message will appear as the image caption (up to 1,024 characters).</span>
+    </label>
     <button class="primary" type="submit">Send broadcast</button>
   </form>
   {% if not bot_token_configured %}<p class="warning">BOT_TOKEN is not configured, so Telegram messages cannot be sent from the panel.</p>{% endif %}

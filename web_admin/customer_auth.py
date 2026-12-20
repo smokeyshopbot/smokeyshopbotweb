@@ -1,5 +1,4 @@
-"""Customer sessions, Telegram OIDC and passwordless verified email accounts."""
-import base64
+"""Customer sessions, Telegram bot sign-in and passwordless verified email accounts."""
 import hashlib
 import hmac
 import re
@@ -8,22 +7,14 @@ import smtplib
 import ssl
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
-from urllib.parse import urlencode, urlsplit
-
-import jwt
-import requests
 from flask import abort, g, request
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from utils.customer_accounts import new_customer_id, website_only_id
+from utils.customer_accounts import new_customer_id
+from utils.web_login import CHALLENGE, TICKET, TOKEN, LIFETIME_MINUTES, MAX_ATTEMPTS, proof
 from web_admin import customer_merges as merges
 
 COOKIE = 'shop_customer'
-ISSUER = 'https://oauth.telegram.org'
-KEYS = jwt.PyJWKClient(ISSUER + '/.well-known/jwks.json', cache_keys=True, max_cached_keys=16,
-                      lifespan=300, timeout=5)
-
-
 def now(): return datetime.now(timezone.utc)
 def digest(value): return hashlib.sha256(str(value).encode()).hexdigest()
 
@@ -38,6 +29,7 @@ def ensure_indexes(db):
     db.replacement_reports.create_index([('user_id', 1), ('created_at', -1)])
     db.replacement_reports.create_index('customer_claim_key', unique=True, sparse=True)
     db.customer_sessions.create_index([('account_id', 1), ('public_id', 1)])
+    db.customer_auth_challenges.create_index([('telegram_id', 1), ('kind', 1), ('status', 1), ('paired_at', -1)])
 
 
 def load_session(app):
@@ -190,46 +182,77 @@ def finish_email(app, raw, code):
     return account
 
 
-def begin_telegram(app, settings):
-    if not settings['customer_telegram_client_id'] or not settings['customer_telegram_client_secret']:
-        raise ValueError('Telegram sign-in is not configured yet. Contact support or use email.')
-    limited(app, 'telegram:' + (request.remote_addr or ''), 30)
-    state, verifier, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(48), secrets.token_urlsafe(32)
-    callback = settings['customer_site_url'].rstrip('/') + '/shop/auth/telegram/callback'
-    record = {'_id': digest(state), 'kind': 'telegram', 'session': g.customer_session['_id'], 'verifier': verifier,
-              'nonce': nonce, 'callback': callback, 'expires_at': now() + timedelta(minutes=10)}
-    if g.customer_account: record['link_account_id'] = g.customer_account['_id']
+def telegram_requested(app, raw):
+    if not TOKEN.fullmatch(raw):
+        return None
+    return app.db.customer_auth_challenges.find_one({'_id': digest(raw), 'kind': TICKET, 'expires_at': {'$gt': now()}})
+
+
+def _browser_code(app, raw):
+    return f"{int(_code_hash(app, raw, 'telegram-browser-code'), 16) % 10000:04d}"
+
+
+def begin_telegram(app, settings, username, ticket=None):
+    bot_token = settings.get('bot_token')
+    if not bot_token or not username:
+        raise ValueError('Telegram sign-in is not available right now. Please try again.')
+    session_id = g.customer_session['_id']
+    limited(app, 'telegram-start-ip:' + (request.remote_addr or ''), 30, 300)
+    limited(app, 'telegram-start-session:' + session_id, 6, 300)
+    raw = secrets.token_urlsafe(24)
+    record = {'_id': digest(raw), 'kind': CHALLENGE, 'session': session_id, 'bot_username': username,
+              'status': 'pending', 'attempts': 0, 'expires_at': now() + timedelta(minutes=LIFETIME_MINUTES)}
+    record['code_hash'] = proof(bot_token, record['_id'], _browser_code(app, raw))
+    if g.customer_account:
+        record['link_account_id'] = g.customer_account['_id']
+    if ticket is not None:
+        saved = (app.db.customer_auth_challenges.find_one_and_delete(
+            {'_id': digest(ticket), 'kind': TICKET, 'expires_at': {'$gt': now()}})
+            if TOKEN.fullmatch(ticket) else None)
+        if not saved:
+            raise ValueError('This Telegram link expired. Send /weblogin for a new link.')
+        record.update(telegram_id=saved['telegram_id'], telegram_ticket_id=saved['_id'], paired_at=now())
+    previous = g.customer_session.get('telegram_web_start')
     app.db.customer_auth_challenges.insert_one(record)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
-    return ISSUER + '/auth?' + urlencode({'client_id': settings['customer_telegram_client_id'], 'redirect_uri': callback,
-        'response_type': 'code', 'scope': 'openid profile', 'state': state, 'code_challenge': challenge,
-        'code_challenge_method': 'S256', 'nonce': nonce})
+    app.db.customer_sessions.update_one({'_id': session_id}, {'$set': {'telegram_web_start': raw}})
+    if previous:
+        app.db.customer_auth_challenges.delete_one({'_id': digest(previous), 'session': session_id, 'kind': CHALLENGE})
+    return 'https://t.me/' + username + '?start=weblogin_' + raw
 
 
-def telegram_claims(settings, token, nonce):
-    if not isinstance(token, str) or len(token) > 16384: raise ValueError('Invalid Telegram login token.')
-    key = KEYS.get_signing_key_from_jwt(token)
-    claims = jwt.decode(token, key.key, algorithms=['RS256'], audience=settings['customer_telegram_client_id'],
-        issuer=ISSUER, options={'require': ['iss', 'aud', 'iat', 'exp', 'sub', 'id', 'nonce']}, leeway=15)
-    if not isinstance(claims.get('nonce'), str) or not hmac.compare_digest(claims['nonce'], nonce):
-        raise ValueError('Telegram login verification expired.')
-    uid = claims.get('id')
+def _telegram_browser_query():
+    raw = g.customer_session.get('telegram_web_start')
+    return raw, {'_id': digest(raw), 'kind': CHALLENGE, 'session': g.customer_session['_id'],
+                 'expires_at': {'$gt': now()}} if raw else None
+
+
+def telegram_state(app):
+    raw, query = _telegram_browser_query()
+    row = app.db.customer_auth_challenges.find_one(query, {'code_hash': 0}) if query else None
+    if not row or row['attempts'] >= MAX_ATTEMPTS:
+        return {'state': 'expired'}
+    row.update(
+        state='approved' if row['status'] == 'approved' else 'incorrect' if row['attempts'] else 'pending',
+        code=_browser_code(app, raw),
+        telegram_url='https://t.me/' + row['bot_username'] + '?start=weblogin_' + raw)
+    return row
+
+
+def finish_telegram(app):
+    raw, query = _telegram_browser_query()
+    current = g.customer_account
+    if not query:
+        raise ValueError('This code expired. Start a new sign-in.')
+    record = app.db.customer_auth_challenges.find_one_and_delete({**query,
+        'status': 'approved', 'attempts': {'$lt': MAX_ATTEMPTS}, 'link_account_id': current['_id'] if current else None})
+    if not record or not app.db.customer_sessions.update_one(
+            {'_id': g.customer_session['_id'], 'telegram_web_start': raw},
+            {'$unset': {'telegram_web_start': ''}}).matched_count:
+        raise ValueError('This code expired. Start a new sign-in.')
+    uid = record['telegram_id']
     if isinstance(uid, bool) or not isinstance(uid, int) or not 0 < uid < (1 << 52):
         raise ValueError('Telegram did not return a valid user ID.')
-    return claims
-
-
-def finish_telegram(app, settings, state, code):
-    record = app.db.customer_auth_challenges.find_one_and_delete({'_id': digest(state), 'kind': 'telegram',
-        'session': g.customer_session['_id'], 'expires_at': {'$gt': now()}})
-    if not record or not code or len(code) > 2048: raise ValueError('Telegram sign-in expired. Please try again.')
-    response = requests.post(ISSUER + '/token', auth=(settings['customer_telegram_client_id'], settings['customer_telegram_client_secret']),
-        data={'grant_type': 'authorization_code', 'code': code, 'redirect_uri': record['callback'],
-              'client_id': settings['customer_telegram_client_id'], 'code_verifier': record['verifier']}, timeout=8)
-    response.raise_for_status()
-    claims = telegram_claims(settings, response.json().get('id_token'), record['nonce'])
-    uid = claims['id']  # OIDC sub is not the Telegram user ID.
-    app.db.users.update_one({'user_id': uid}, {'$setOnInsert': {'user_id': uid, 'username': claims.get('preferred_username', ''),
+    app.db.users.update_one({'user_id': uid}, {'$setOnInsert': {'user_id': uid, 'username': record.get('telegram_username', ''),
         'wallet_usdt': 0.0, 'wallet_inr': 0.0, 'blocked': False, 'language': 'en', 'joined_at': now()}}, upsert=True)
     if app.db.users.find_one({'user_id': uid, 'blocked': True}, {'_id': 1}):
         raise ValueError('This Telegram account is blocked. Contact support.')
