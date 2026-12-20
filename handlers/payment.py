@@ -6,7 +6,8 @@ import asyncio
 import logging
 import io
 from decimal import Decimal, InvalidOperation
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardMarkup
+from utils.button_styles import STYLE_PRIMARY, STYLE_SUCCESS, styled_button
 from telegram.ext import ContextTypes
 from telegram import Update
 
@@ -388,16 +389,16 @@ def _payment_keyboard_for_pending(pending: dict) -> InlineKeyboardMarkup | None:
         return None
     if method in {"usdt", "polygon"}:
         return InlineKeyboardMarkup([[
-            InlineKeyboardButton(tr((pending or {}).get("language"), "btn_check_payment"), callback_data=f"check_usdt:{ref_id}"),
-            InlineKeyboardButton(tr((pending or {}).get("language"), "btn_manual_verify"), callback_data=f"usdt_manual:{ref_id}"),
+            styled_button(tr((pending or {}).get("language"), "btn_check_payment"), STYLE_SUCCESS, callback_data=f"check_usdt:{ref_id}"),
+            styled_button(tr((pending or {}).get("language"), "btn_manual_verify"), STYLE_PRIMARY, callback_data=f"usdt_manual:{ref_id}"),
         ]])
     if method == "binance":
         return InlineKeyboardMarkup([[
-            InlineKeyboardButton(tr((pending or {}).get("language"), "btn_check_payment"), callback_data=f"check_binance:{ref_id}"),
-            InlineKeyboardButton(tr((pending or {}).get("language"), "btn_manual_verify"), callback_data=f"binance_paid:{ref_id}"),
+            styled_button(tr((pending or {}).get("language"), "btn_check_payment"), STYLE_SUCCESS, callback_data=f"check_binance:{ref_id}"),
+            styled_button(tr((pending or {}).get("language"), "btn_manual_verify"), STYLE_PRIMARY, callback_data=f"binance_paid:{ref_id}"),
         ]])
     if method == "upi":
-        return InlineKeyboardMarkup([[InlineKeyboardButton(tr((pending or {}).get("language"), "btn_ive_paid"), callback_data=f"upi_paid:{ref_id}")]])
+        return InlineKeyboardMarkup([[styled_button(tr((pending or {}).get("language"), "btn_ive_paid"), STYLE_SUCCESS, callback_data=f"upi_paid:{ref_id}")]])
     return None
 
 
@@ -482,8 +483,8 @@ async def initiate_usdt_payment(
     )
     text = _render_payment_template(text_template, {"created_at": __import__('time').time()})
     keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton(tr(lang, "btn_check_payment"), callback_data=f"check_usdt:{ref_id}"),
-        InlineKeyboardButton(tr(lang, "btn_manual_verify"), callback_data=f"usdt_manual:{ref_id}"),
+        styled_button(tr(lang, "btn_check_payment"), STYLE_SUCCESS, callback_data=f"check_usdt:{ref_id}"),
+        styled_button(tr(lang, "btn_manual_verify"), STYLE_PRIMARY, callback_data=f"usdt_manual:{ref_id}"),
     ]])
 
     if hasattr(update_or_query, "message") and update_or_query.message:
@@ -924,7 +925,7 @@ async def initiate_upi_payment(
     )
     caption = _render_payment_template(caption_template, {"created_at": __import__('time').time()})
     keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton(tr(lang, "btn_ive_paid"), callback_data=f"upi_paid:{ref_id}")
+        styled_button(tr(lang, "btn_ive_paid"), STYLE_SUCCESS, callback_data=f"upi_paid:{ref_id}")
     ]])
 
     if hasattr(update_or_query, "message") and update_or_query.message:
@@ -1064,8 +1065,8 @@ async def initiate_binance_payment(
     )
     text = _render_payment_template(text_template, {"created_at": __import__('time').time()})
     keyboard = InlineKeyboardMarkup([[
-        InlineKeyboardButton(tr(lang, "btn_check_payment"), callback_data=f"check_binance:{ref_id}"),
-        InlineKeyboardButton(tr(lang, "btn_manual_verify"), callback_data=f"binance_paid:{ref_id}"),
+        styled_button(tr(lang, "btn_check_payment"), STYLE_SUCCESS, callback_data=f"check_binance:{ref_id}"),
+        styled_button(tr(lang, "btn_manual_verify"), STYLE_PRIMARY, callback_data=f"binance_paid:{ref_id}"),
     ]])
 
     if hasattr(update_or_query, "message") and update_or_query.message:
@@ -1293,7 +1294,7 @@ def _support_markup(lang: str = "en") -> InlineKeyboardMarkup | None:
         url = _support_url(support)
         if url:
             label = tr(lang, "support_open") if len(SUPPORT_USERNAMES) == 1 else tr(lang, "support_open_n", n=idx)
-            buttons.append([InlineKeyboardButton(label, url=url)])
+            buttons.append([styled_button(label, STYLE_PRIMARY, url=url)])
     return InlineKeyboardMarkup(buttons) if buttons else None
 
 def _is_admin_created_order(order: dict | None) -> bool:

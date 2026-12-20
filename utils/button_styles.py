@@ -2,9 +2,9 @@
 
 from telegram import InlineKeyboardButton
 
-STYLE_BACK = "danger"
-STYLE_MENU = "primary"
-STYLE_BUY = "success"
+STYLE_DANGER = STYLE_BACK = "danger"
+STYLE_PRIMARY = STYLE_MENU = "primary"
+STYLE_SUCCESS = STYLE_BUY = "success"
 
 
 def styled_button(text: str, style: str, **action) -> InlineKeyboardButton:

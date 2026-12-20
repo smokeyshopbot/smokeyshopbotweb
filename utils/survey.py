@@ -1,6 +1,7 @@
 """Private voting presentation; totals contain no Telegram identities."""
 from datetime import datetime, timezone
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import InlineKeyboardMarkup
+from utils.button_styles import STYLE_PRIMARY, STYLE_SUCCESS, styled_button
 
 TEXT = {
     'en': {'title': '📊 Poll', 'single': 'Choose one option.',
@@ -64,10 +65,10 @@ def vote_locked(delivery):
 
 def survey_keyboard(campaign, language='en', choices=(), *, locked=False):
     cid = campaign['campaign_id']
-    rows = [[InlineKeyboardButton(('✓ ' if i in choices else '') + f'{i+1}. ' + ' '.join(option.split()),
+    rows = [[styled_button(('✓ ' if i in choices else '') + f'{i+1}. ' + ' '.join(option.split()), STYLE_SUCCESS if i in choices else STYLE_PRIMARY,
                                   callback_data=f'survey:{cid}:l' if locked else f'survey:{cid}:{i}')]
             for i, option in enumerate(campaign['options'])]
     if campaign.get('multiple') and not locked:
-        rows.append([InlineKeyboardButton(words(language)['submit'], callback_data=f'survey:{cid}:s')])
-    rows.append([InlineKeyboardButton(words(language)['refresh'], callback_data=f'survey:{cid}:r')])
+        rows.append([styled_button(words(language)['submit'], STYLE_SUCCESS, callback_data=f'survey:{cid}:s')])
+    rows.append([styled_button(words(language)['refresh'], STYLE_PRIMARY, callback_data=f'survey:{cid}:r')])
     return InlineKeyboardMarkup(rows)

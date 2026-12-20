@@ -32,8 +32,8 @@ Admin Commands:
 
 from datetime import datetime, timezone
 import html
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from utils.button_styles import STYLE_BUY, styled_button
+from telegram import Update, InlineKeyboardMarkup
+from utils.button_styles import STYLE_BUY, STYLE_DANGER, STYLE_PRIMARY, STYLE_SUCCESS, styled_button
 from telegram.error import BadRequest, Forbidden
 from telegram.ext import ContextTypes
 from utils.messages import admin_commands_text, compact_blank_lines, md_code, telegram_id, order_amount_text, aggregate_amount_text
@@ -707,18 +707,18 @@ def _paginate_list(items: list, page: int, page_size: int) -> tuple[list, int, i
 def _admin_products_keyboard(page: int, total_pages: int) -> InlineKeyboardMarkup:
     nav = []
     if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ Previous", callback_data=f"adminproducts:{page - 1}"))
+        nav.append(styled_button("⬅️ Previous", STYLE_PRIMARY, callback_data=f"adminproducts:{page - 1}"))
     if page + 1 < total_pages:
-        nav.append(InlineKeyboardButton("➡️ Next", callback_data=f"adminproducts:{page + 1}"))
+        nav.append(styled_button("➡️ Next", STYLE_PRIMARY, callback_data=f"adminproducts:{page + 1}"))
     return InlineKeyboardMarkup([nav] if nav else [])
 
 
 def _admin_users_keyboard(page: int, total_pages: int) -> InlineKeyboardMarkup:
     nav = []
     if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ Previous", callback_data=f"adminusers:{page - 1}"))
+        nav.append(styled_button("⬅️ Previous", STYLE_PRIMARY, callback_data=f"adminusers:{page - 1}"))
     if page + 1 < total_pages:
-        nav.append(InlineKeyboardButton("➡️ Next", callback_data=f"adminusers:{page + 1}"))
+        nav.append(styled_button("➡️ Next", STYLE_PRIMARY, callback_data=f"adminusers:{page + 1}"))
     return InlineKeyboardMarkup([nav] if nav else [])
 
 
@@ -1198,9 +1198,9 @@ def _admin_user_orders_keyboard(target_user_id: int, page: int, total_count: int
     total_pages = max(1, (total_count + ADMIN_USER_ORDERS_PAGE_SIZE - 1) // ADMIN_USER_ORDERS_PAGE_SIZE) if total_count else 1
     nav = []
     if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ Previous", callback_data=f"userorders:{target_user_id}:{page - 1}"))
+        nav.append(styled_button("⬅️ Previous", STYLE_PRIMARY, callback_data=f"userorders:{target_user_id}:{page - 1}"))
     if page + 1 < total_pages:
-        nav.append(InlineKeyboardButton("➡️ Next", callback_data=f"userorders:{target_user_id}:{page + 1}"))
+        nav.append(styled_button("➡️ Next", STYLE_PRIMARY, callback_data=f"userorders:{target_user_id}:{page + 1}"))
     return InlineKeyboardMarkup([nav] if nav else [])
 
 
@@ -1358,9 +1358,9 @@ def _ranking_keyboard(page: int, total_count: int) -> InlineKeyboardMarkup:
     total_pages = max(1, (total_count + RANKING_PAGE_SIZE - 1) // RANKING_PAGE_SIZE)
     buttons = []
     if page > 0:
-        buttons.append(InlineKeyboardButton("⬅️ Previous", callback_data=f"ranking:{page - 1}"))
+        buttons.append(styled_button("⬅️ Previous", STYLE_PRIMARY, callback_data=f"ranking:{page - 1}"))
     if page < total_pages - 1:
-        buttons.append(InlineKeyboardButton("➡️ Next", callback_data=f"ranking:{page + 1}"))
+        buttons.append(styled_button("➡️ Next", STYLE_PRIMARY, callback_data=f"ranking:{page + 1}"))
     return InlineKeyboardMarkup([buttons] if buttons else [])
 
 
@@ -1568,9 +1568,9 @@ def _recent_orders_keyboard(page: int, total_count: int) -> InlineKeyboardMarkup
     total_pages = max(1, (total_count + page_size - 1) // page_size) if total_count else 1
     nav = []
     if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ Previous", callback_data=f"adminrecentorders:{page - 1}"))
+        nav.append(styled_button("⬅️ Previous", STYLE_PRIMARY, callback_data=f"adminrecentorders:{page - 1}"))
     if page + 1 < total_pages:
-        nav.append(InlineKeyboardButton("➡️ Next", callback_data=f"adminrecentorders:{page + 1}"))
+        nav.append(styled_button("➡️ Next", STYLE_PRIMARY, callback_data=f"adminrecentorders:{page + 1}"))
     return InlineKeyboardMarkup([nav] if nav else [])
 
 
@@ -1787,8 +1787,8 @@ async def send_upi_approval_request(
     )
     keyboard = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✅ Approve", callback_data=f"upi_approve:{ref_id}"),
-            InlineKeyboardButton("❌ Reject", callback_data=f"upi_reject:{ref_id}"),
+            styled_button("✅ Approve", STYLE_SUCCESS, callback_data=f"upi_approve:{ref_id}"),
+            styled_button("❌ Reject", STYLE_DANGER, callback_data=f"upi_reject:{ref_id}"),
         ]
     ])
     if screenshot_file_id:
@@ -1897,8 +1897,8 @@ async def send_usdt_manual_approval_request(
     )
     keyboard = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✅ Approve", callback_data=f"usdtm_approve:{ref_id}"),
-            InlineKeyboardButton("❌ Reject", callback_data=f"usdtm_reject:{ref_id}"),
+            styled_button("✅ Approve", STYLE_SUCCESS, callback_data=f"usdtm_approve:{ref_id}"),
+            styled_button("❌ Reject", STYLE_DANGER, callback_data=f"usdtm_reject:{ref_id}"),
         ]
     ])
     if screenshot_file_id:
@@ -1985,8 +1985,8 @@ async def send_binance_approval_request(
     )
     keyboard = InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✅ Approve", callback_data=f"binance_approve:{ref_id}"),
-            InlineKeyboardButton("❌ Reject", callback_data=f"binance_reject:{ref_id}"),
+            styled_button("✅ Approve", STYLE_SUCCESS, callback_data=f"binance_approve:{ref_id}"),
+            styled_button("❌ Reject", STYLE_DANGER, callback_data=f"binance_reject:{ref_id}"),
         ]
     ])
     await send_admin_photo(

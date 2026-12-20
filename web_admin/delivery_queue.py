@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from utils.data_guard import work_guard, raw_database, DatabaseWritesPaused
 from utils.performance import monitor
-from utils.button_styles import STYLE_BUY
+from utils.button_styles import STYLE_BUY, STYLE_SUCCESS
 from web_admin import broadcast_images, delivery_metrics
 import time
 import uuid
@@ -355,16 +355,16 @@ def _deliver(app, shop, job):
                              'error': 'Could not resolve the bot username for the link button.',
                              'next_attempt_at': now() + timedelta(seconds=30)})
             return
-        button = {}
         if payload.get('deep_link_poll_id'):
             from utils.survey import words
             label = words(payload.get('language', 'en'))['vote']
             link = 'poll_' + payload['deep_link_poll_id']
+            style = STYLE_SUCCESS
         else:
             label = shop.tr(payload.get('language', 'en'), 'channel_buy_product')
             link = 'product_' + payload['deep_link_product_id']
-            button['style'] = STYLE_BUY
-        button.update(text=label, url='https://t.me/' + username + '?start=' + link)
+            style = STYLE_BUY
+        button = {'text': label, 'url': 'https://t.me/' + username + '?start=' + link, 'style': style}
         payload['reply_markup'] = {'inline_keyboard': [[button]]}
     if job.get("acknowledged_at"):
         return _send_delivery(app, shop, job)

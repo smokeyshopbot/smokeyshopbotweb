@@ -6,7 +6,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.helpers import escape_markdown
 from utils.messages import compact_blank_lines, md_code
 from utils.i18n import tr
-from utils.button_styles import STYLE_BACK, styled_button
+from utils.button_styles import STYLE_BACK, STYLE_PRIMARY, STYLE_SUCCESS, styled_button
 from utils.wallet_records import label as activity_label
 
 WALLET_HISTORY_PAGE_SIZE = 10
@@ -141,13 +141,13 @@ def wallet_history_keyboard(
     rows: list[list[InlineKeyboardButton]] = []
     nav: list[InlineKeyboardButton] = []
     if page > 0:
-        nav.append(InlineKeyboardButton(tr(lang, "btn_prev"), callback_data=f"{callback_prefix}:{page - 1}"))
+        nav.append(styled_button(tr(lang, "btn_prev"), STYLE_PRIMARY, callback_data=f"{callback_prefix}:{page - 1}"))
     if page + 1 < total_pages:
-        nav.append(InlineKeyboardButton("➡️ Siguiente" if lang == "es" else "➡️ Next", callback_data=f"{callback_prefix}:{page + 1}"))
+        nav.append(styled_button("➡️ Siguiente" if lang == "es" else "➡️ Next", STYLE_PRIMARY, callback_data=f"{callback_prefix}:{page + 1}"))
     if nav:
         rows.append(nav)
     if load_again_callback:
-        rows.append([InlineKeyboardButton("➕ Recargar de nuevo" if lang == "es" else "➕ Top-up Again", callback_data=load_again_callback)])
+        rows.append([styled_button("➕ Recargar de nuevo" if lang == "es" else "➕ Top-up Again", STYLE_SUCCESS, callback_data=load_again_callback)])
     if back_callback:
         rows.append([styled_button("🔙 Volver" if lang == "es" else "🔙 Back", STYLE_BACK, callback_data=back_callback)])
     return InlineKeyboardMarkup(rows)

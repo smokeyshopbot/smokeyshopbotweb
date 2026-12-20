@@ -18,7 +18,7 @@ from telegram.ext import ContextTypes
 
 import database as db
 from utils.i18n import tr
-from utils.button_styles import STYLE_BACK, styled_button
+from utils.button_styles import STYLE_BACK, STYLE_PRIMARY, STYLE_SUCCESS, styled_button
 from utils.crypto import UniqueUsdtAmountUnavailable, generate_unique_usdt_amount
 from utils.wallet_history import (
     WALLET_HISTORY_PAGE_SIZE,
@@ -64,8 +64,8 @@ def _wallet_min_amount(settings: dict, currency: str) -> float:
 
 def _wallet_keyboard(lang: str = "en") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(tr(lang, "btn_topup"), callback_data="nav:loadwallet")],
-        [InlineKeyboardButton(tr(lang, "wallet_history_title"), callback_data="wallethistory:0")],
+        [styled_button(tr(lang, "btn_topup"), STYLE_SUCCESS, callback_data="nav:loadwallet")],
+        [styled_button(tr(lang, "wallet_history_title"), STYLE_PRIMARY, callback_data="wallethistory:0")],
         _back_button(lang),
     ])
 
@@ -74,13 +74,13 @@ async def _load_wallet_keyboard(lang: str = "en") -> tuple[InlineKeyboardMarkup,
     settings = await db.get_payment_settings()
     rows: list[list[InlineKeyboardButton]] = []
     if _payment_enabled(settings, "usdt"):
-        rows.append([InlineKeyboardButton(tr(lang, "wallet_topup_usdt"), callback_data="wallet_currency:usdt")])
+        rows.append([styled_button(tr(lang, "wallet_topup_usdt"), STYLE_PRIMARY, callback_data="wallet_currency:usdt")])
     if _payment_enabled(settings, "polygon"):
-        rows.append([InlineKeyboardButton(tr(lang, "wallet_topup_polygon"), callback_data="wallet_currency:polygon_usdt")])
+        rows.append([styled_button(tr(lang, "wallet_topup_polygon"), STYLE_PRIMARY, callback_data="wallet_currency:polygon_usdt")])
     if _payment_enabled(settings, "binance"):
-        rows.append([InlineKeyboardButton(tr(lang, "wallet_topup_binance"), callback_data="wallet_currency:binance_usdt")])
+        rows.append([styled_button(tr(lang, "wallet_topup_binance"), STYLE_PRIMARY, callback_data="wallet_currency:binance_usdt")])
     if _payment_enabled(settings, "upi"):
-        rows.append([InlineKeyboardButton(tr(lang, "wallet_topup_inr"), callback_data="wallet_currency:inr")])
+        rows.append([styled_button(tr(lang, "wallet_topup_inr"), STYLE_PRIMARY, callback_data="wallet_currency:inr")])
     has_methods = bool(rows)
     rows.append(_back_button(lang))
     return InlineKeyboardMarkup(rows), has_methods

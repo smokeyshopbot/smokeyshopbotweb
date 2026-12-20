@@ -18,7 +18,7 @@ import uuid
 import io
 from datetime import datetime, timezone
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from utils.button_styles import STYLE_BACK, STYLE_MENU, product_stock_count, product_stock_style, styled_button
+from utils.button_styles import STYLE_BACK, STYLE_DANGER, STYLE_MENU, STYLE_PRIMARY, STYLE_SUCCESS, product_stock_count, product_stock_style, styled_button
 from telegram.ext import ContextTypes
 from telegram.error import BadRequest
 
@@ -108,9 +108,9 @@ def _refund_choice_keyboard(order: dict | None, lang: str = "en") -> InlineKeybo
         return None
     buttons: list[list[InlineKeyboardButton]] = []
     if order.get("refund_wallet_enabled"):
-        buttons.append([InlineKeyboardButton(tr(lang, "refund_add_to_wallet"), callback_data=f"refund_wallet:{clean_order_id}")])
+        buttons.append([styled_button(tr(lang, "refund_add_to_wallet"), STYLE_SUCCESS, callback_data=f"refund_wallet:{clean_order_id}")])
     if order.get("refund_external_enabled"):
-        buttons.append([InlineKeyboardButton(tr(lang, "refund_request_external"), callback_data=f"refund_request:{clean_order_id}")])
+        buttons.append([styled_button(tr(lang, "refund_request_external"), STYLE_PRIMARY, callback_data=f"refund_request:{clean_order_id}")])
     return InlineKeyboardMarkup(buttons) if buttons else None
 
 
@@ -149,11 +149,11 @@ def _language_keyboard(enabled_languages: list[str] | None = None) -> InlineKeyb
     enabled = enabled_languages or ["en", "es"]
     rows = []
     if "en" in enabled:
-        rows.append([InlineKeyboardButton("🇬🇧 English", callback_data="lang:en")])
+        rows.append([styled_button("🇬🇧 English", STYLE_PRIMARY, callback_data="lang:en")])
     if "es" in enabled:
-        rows.append([InlineKeyboardButton("🇪🇸 Español", callback_data="lang:es")])
+        rows.append([styled_button("🇪🇸 Español", STYLE_PRIMARY, callback_data="lang:es")])
     if not rows:
-        rows.append([InlineKeyboardButton("🇬🇧 English", callback_data="lang:en")])
+        rows.append([styled_button("🇬🇧 English", STYLE_PRIMARY, callback_data="lang:en")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -445,7 +445,7 @@ def _favorites_keyboard(favorite_products: list[dict], payment_settings: dict | 
         )]
         for p in favorite_products
     ]
-    rows.append([InlineKeyboardButton(tr(lang, "btn_edit_favorites"), callback_data="nav:favorites_edit")])
+    rows.append([styled_button(tr(lang, "btn_edit_favorites"), STYLE_PRIMARY, callback_data="nav:favorites_edit")])
     rows.append(_back_button(lang))
     return InlineKeyboardMarkup(rows)
 
@@ -467,8 +467,8 @@ def _favorites_edit_keyboard(products: list[dict], payment_settings: dict | None
 
 def _wallet_keyboard(lang: str = "en") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(tr(lang, "btn_topup"), callback_data="nav:loadwallet")],
-        [InlineKeyboardButton(tr(lang, "wallet_history_title"), callback_data="wallethistory:0")],
+        [styled_button(tr(lang, "btn_topup"), STYLE_SUCCESS, callback_data="nav:loadwallet")],
+        [styled_button(tr(lang, "wallet_history_title"), STYLE_PRIMARY, callback_data="wallethistory:0")],
         _back_button(lang),
     ])
 
@@ -477,13 +477,13 @@ async def _load_wallet_keyboard(lang: str = "en") -> tuple[InlineKeyboardMarkup,
     settings = await db.get_payment_settings()
     rows: list[list[InlineKeyboardButton]] = []
     if _payment_enabled(settings, "usdt"):
-        rows.append([InlineKeyboardButton(tr(lang, "wallet_topup_usdt"), callback_data="wallet_currency:usdt")])
+        rows.append([styled_button(tr(lang, "wallet_topup_usdt"), STYLE_PRIMARY, callback_data="wallet_currency:usdt")])
     if _payment_enabled(settings, "polygon"):
-        rows.append([InlineKeyboardButton(tr(lang, "wallet_topup_polygon"), callback_data="wallet_currency:polygon_usdt")])
+        rows.append([styled_button(tr(lang, "wallet_topup_polygon"), STYLE_PRIMARY, callback_data="wallet_currency:polygon_usdt")])
     if _payment_enabled(settings, "binance"):
-        rows.append([InlineKeyboardButton(tr(lang, "wallet_topup_binance"), callback_data="wallet_currency:binance_usdt")])
+        rows.append([styled_button(tr(lang, "wallet_topup_binance"), STYLE_PRIMARY, callback_data="wallet_currency:binance_usdt")])
     if _payment_enabled(settings, "upi"):
-        rows.append([InlineKeyboardButton(tr(lang, "wallet_topup_inr"), callback_data="wallet_currency:inr")])
+        rows.append([styled_button(tr(lang, "wallet_topup_inr"), STYLE_PRIMARY, callback_data="wallet_currency:inr")])
     has_methods = bool(rows)
     rows.append(_back_button(lang))
     return InlineKeyboardMarkup(rows), has_methods
@@ -528,7 +528,7 @@ def _support_keyboard(include_back: bool = False, lang: str = "en") -> InlineKey
         url = _support_url(support)
         if url:
             label = tr(lang, "support_open") if len(supports) == 1 else tr(lang, "support_open_n", n=idx)
-            buttons.append([InlineKeyboardButton(label, url=url)])
+            buttons.append([styled_button(label, STYLE_PRIMARY, url=url)])
     if include_back:
         buttons.append([styled_button(tr(lang, "btn_back"), STYLE_BACK, callback_data="nav:back")])
     return InlineKeyboardMarkup(buttons) if buttons else None
@@ -846,13 +846,13 @@ def _orders_keyboard(page: int = 0, total_count: int = 0, lang: str = "en") -> I
 
     nav_buttons: list[InlineKeyboardButton] = []
     if page > 0:
-        nav_buttons.append(InlineKeyboardButton(tr(lang, "btn_prev"), callback_data=f"nav:orders:{page - 1}"))
+        nav_buttons.append(styled_button(tr(lang, "btn_prev"), STYLE_PRIMARY, callback_data=f"nav:orders:{page - 1}"))
     if page + 1 < total_pages:
-        nav_buttons.append(InlineKeyboardButton(tr(lang, "btn_next"), callback_data=f"nav:orders:{page + 1}"))
+        nav_buttons.append(styled_button(tr(lang, "btn_next"), STYLE_PRIMARY, callback_data=f"nav:orders:{page + 1}"))
     if nav_buttons:
         buttons.append(nav_buttons)
 
-    buttons.append([InlineKeyboardButton(tr(lang, "btn_shop_again"), callback_data="nav:shop")])
+    buttons.append([styled_button(tr(lang, "btn_shop_again"), STYLE_SUCCESS, callback_data="nav:shop")])
     buttons.append(_back_button(lang))
     return InlineKeyboardMarkup(buttons)
 
@@ -904,12 +904,12 @@ def _replacements_keyboard(page: int = 0, total_count: int = 0, lang: str = "en"
     buttons: list[list[InlineKeyboardButton]] = []
     nav_buttons: list[InlineKeyboardButton] = []
     if page > 0:
-        nav_buttons.append(InlineKeyboardButton(tr(lang, "btn_prev"), callback_data=f"nav:replacements:{page - 1}"))
+        nav_buttons.append(styled_button(tr(lang, "btn_prev"), STYLE_PRIMARY, callback_data=f"nav:replacements:{page - 1}"))
     if page + 1 < total_pages:
-        nav_buttons.append(InlineKeyboardButton(tr(lang, "btn_next"), callback_data=f"nav:replacements:{page + 1}"))
+        nav_buttons.append(styled_button(tr(lang, "btn_next"), STYLE_PRIMARY, callback_data=f"nav:replacements:{page + 1}"))
     if nav_buttons:
         buttons.append(nav_buttons)
-    buttons.append([InlineKeyboardButton(tr(lang, "btn_orders"), callback_data="nav:orders")])
+    buttons.append([styled_button(tr(lang, "btn_orders"), STYLE_PRIMARY, callback_data="nav:orders")])
     buttons.append(_back_button(lang))
     return InlineKeyboardMarkup(buttons)
 
@@ -1340,7 +1340,7 @@ async def _stock_watch_keyboard(product, user_id, lang, back_keyboard):
     subscribed = await is_subscribed_async(db.get_db(), product["_id"], user_id)
     action = "off" if subscribed else "on"
     label = tr(lang, "btn_stock_notify_cancel" if subscribed else "btn_stock_notify")
-    return InlineKeyboardMarkup([[InlineKeyboardButton(label,
+    return InlineKeyboardMarkup([[styled_button(label, STYLE_DANGER if subscribed else STYLE_SUCCESS,
         callback_data=f"stock_watch:{action}:{product['_id']}")], *back_keyboard.inline_keyboard])
 
 
@@ -1618,21 +1618,21 @@ async def handle_quantity_input(update: Update, context: ContextTypes.DEFAULT_TY
 
     buttons = []
     if wallet_usdt_ok:
-        buttons.append([InlineKeyboardButton(
-            tr(lang, "wallet_usdt_available", balance=_compact_amount(wallet_usdt, 2)), callback_data="pay:wallet_usdt"
+        buttons.append([styled_button(
+            tr(lang, "wallet_usdt_available", balance=_compact_amount(wallet_usdt, 2)), STYLE_SUCCESS, callback_data="pay:wallet_usdt"
         )])
     if _payment_enabled(payment_settings, "usdt"):
-        buttons.append([InlineKeyboardButton(tr(lang, "pay_usdt"), callback_data="pay:usdt")])
+        buttons.append([styled_button(tr(lang, "pay_usdt"), STYLE_PRIMARY, callback_data="pay:usdt")])
     if _payment_enabled(payment_settings, "polygon"):
-        buttons.append([InlineKeyboardButton(tr(lang, "pay_polygon"), callback_data="pay:polygon")])
+        buttons.append([styled_button(tr(lang, "pay_polygon"), STYLE_PRIMARY, callback_data="pay:polygon")])
     if _payment_enabled(payment_settings, "binance"):
-        buttons.append([InlineKeyboardButton(tr(lang, "pay_binance"), callback_data="pay:binance")])
+        buttons.append([styled_button(tr(lang, "pay_binance"), STYLE_PRIMARY, callback_data="pay:binance")])
     if wallet_inr_ok:
-        buttons.append([InlineKeyboardButton(
-            tr(lang, "wallet_inr_available", balance=f"{wallet_inr:.2f}"), callback_data="pay:wallet_inr"
+        buttons.append([styled_button(
+            tr(lang, "wallet_inr_available", balance=f"{wallet_inr:.2f}"), STYLE_SUCCESS, callback_data="pay:wallet_inr"
         )])
     if _payment_enabled(payment_settings, "upi"):
-        buttons.append([InlineKeyboardButton(tr(lang, "pay_upi"), callback_data="pay:upi")])
+        buttons.append([styled_button(tr(lang, "pay_upi"), STYLE_PRIMARY, callback_data="pay:upi")])
 
     if not buttons:
         _shop_flow.pop(user_id, None)
@@ -1642,7 +1642,7 @@ async def handle_quantity_input(update: Update, context: ContextTypes.DEFAULT_TY
         )
         return True
 
-    buttons.append([InlineKeyboardButton(tr(lang, "btn_cancel"), callback_data="pay:cancel")])
+    buttons.append([styled_button(tr(lang, "btn_cancel"), STYLE_DANGER, callback_data="pay:cancel")])
 
     summary_key = "preorder_order_summary" if is_preorder else "order_summary"
     await update.message.reply_text(

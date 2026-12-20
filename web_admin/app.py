@@ -20,7 +20,7 @@ from web_admin.promotions import register_promotions
 from web_admin.customer_portal import register as register_customer_portal
 from web_admin.customer_settings import DEFAULTS as CUSTOMER_DEFAULTS, SECRETS as CUSTOMER_SECRETS, validate as validate_customer_settings, product_image_url
 from utils.customer_accounts import website_only_id
-from utils.button_styles import STYLE_BUY
+from utils.button_styles import STYLE_BUY, STYLE_PRIMARY, STYLE_SUCCESS
 from web_admin.emoji_usage import EMOJI_USAGE
 from web_admin.history_pages import page as history_page
 from web_admin.telegram_http import post as telegram_post
@@ -11929,7 +11929,7 @@ def support_markup(lang: str = "en") -> dict | None:
             url = f"https://t.me/{username}" if username else ""
         if url:
             label = tr(lang, "support_open") if len(supports) == 1 else tr(lang, "support_open_n", n=idx)
-            rows.append([{"text": label, "url": url}])
+            rows.append([{"text": label, "url": url, "style": STYLE_PRIMARY}])
     return {"inline_keyboard": rows} if rows else None
 
 def notify_order_expired(order: dict, admin_expired: bool = False) -> bool:
@@ -12020,9 +12020,9 @@ def send_cancelled_order_refund_choice(user_id: int, order: dict, note: str = ""
     order_id = str(order.get("order_id") or "").strip().upper()
     buttons = []
     if order.get("refund_wallet_enabled"):
-        buttons.append([{"text": tr(lang, "refund_add_to_wallet"), "callback_data": f"refund_wallet:{order_id}"}])
+        buttons.append([{"text": tr(lang, "refund_add_to_wallet"), "callback_data": f"refund_wallet:{order_id}", "style": STYLE_SUCCESS}])
     if order.get("refund_external_enabled"):
-        buttons.append([{"text": tr(lang, "refund_request_external"), "callback_data": f"refund_request:{order_id}"}])
+        buttons.append([{"text": tr(lang, "refund_request_external"), "callback_data": f"refund_request:{order_id}", "style": STYLE_PRIMARY}])
     if not buttons: return send_cancelled_order_notice(user_id, order, note)
     text = tr(lang, "admin_cancelled_paid", order_id=order_id, product=order.get("product_name", "—"), quantity=int(order.get("quantity", 0) or 0), amount=order_refund_amount_text(order))
     if note.strip(): text += "\n\n" + tr(lang, "admin_note_notice", note=note.strip()[:500])

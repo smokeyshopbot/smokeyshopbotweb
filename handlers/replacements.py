@@ -7,7 +7,8 @@ user's delivered orders, then stores a replacement report for WebAdmin review.
 
 from __future__ import annotations
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardMarkup
+from utils.button_styles import STYLE_DANGER, STYLE_SUCCESS, styled_button
 from telegram.ext import ContextTypes
 
 import database as db
@@ -31,14 +32,14 @@ async def _user_lang(user_id: int) -> str:
 
 def _report_cancel_keyboard(lang: str = "en") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(tr(lang, "btn_cancel"), callback_data="report:cancel")]
+        [styled_button(tr(lang, "btn_cancel"), STYLE_DANGER, callback_data="report:cancel")]
     ])
 
 
 def _report_submit_keyboard(lang: str = "en") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton(tr(lang, "report_submit_without_screenshot"), callback_data="report:submit")],
-        [InlineKeyboardButton(tr(lang, "btn_cancel"), callback_data="report:cancel")],
+        [styled_button(tr(lang, "report_submit_without_screenshot"), STYLE_SUCCESS, callback_data="report:submit")],
+        [styled_button(tr(lang, "btn_cancel"), STYLE_DANGER, callback_data="report:cancel")],
     ])
 
 
