@@ -6,6 +6,7 @@ from collections import deque
 from pymongo.monitoring import CommandListener
 
 current = contextvars.ContextVar('shop_performance_profile', default=None)
+background_profile = contextvars.ContextVar('background_delivery_profile', default=None)
 
 
 class Profile:
@@ -40,7 +41,7 @@ class MongoMonitor(CommandListener):
         if isinstance(comment, str) and comment.startswith('history_page:'):
             label += ' [' + comment[:100] + ']'
         with self.lock:
-            self.running[(event.connection_id, event.request_id)] = (current.get(), label)
+            self.running[(event.connection_id, event.request_id)] = (current.get() or background_profile.get(), label)
             self.recent.append(time.monotonic())
             if current.get() is not None:
                 self.interactive.append(time.monotonic())

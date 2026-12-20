@@ -18,6 +18,7 @@ from telegram.ext import ContextTypes
 
 import database as db
 from utils.i18n import tr
+from utils.button_styles import STYLE_BACK, styled_button
 from utils.crypto import UniqueUsdtAmountUnavailable, generate_unique_usdt_amount
 from utils.wallet_history import (
     WALLET_HISTORY_PAGE_SIZE,
@@ -43,7 +44,7 @@ def clear_wallet_flow(user_id: int | str | None) -> None:
 
 
 def _back_button(lang: str = "en") -> list[InlineKeyboardButton]:
-    return [InlineKeyboardButton(tr(lang, "btn_back"), callback_data="nav:back")]
+    return [styled_button(tr(lang, "btn_back"), STYLE_BACK, callback_data="nav:back")]
 
 
 def _fmt_amount(value: float, currency: str) -> str:

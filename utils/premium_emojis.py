@@ -87,10 +87,14 @@ def _entities(text, entities, ids):
                       'custom_emoji_id': variants[hit.group()]})
     return sorted(original + added, key=lambda e: (e['offset'], -e['length'])), bool(added)
 
-def _legacy_markdown(text):
+def _legacy_markdown(text, *, broadcast=False):
     """Convert the legacy syntax actually used by this bot to Telegram HTML."""
     out = []; i = 0
     while i < len(text):
+        if broadcast and text.startswith(('https://', 'http://'), i):
+            # A literal URL can contain underscores; don't interpret them as italics.
+            url = re.match(r'https?://\S+', text[i:]).group()
+            out.append(html.escape(url)); i += len(url); continue
         if text[i] == '\\' and i + 1 < len(text) and text[i + 1] in '_*`[':
             out.append(html.escape(text[i + 1])); i += 2; continue
         delimiter = '```' if text.startswith('```', i) else text[i] if text[i] in '*_`' else None
@@ -99,10 +103,14 @@ def _legacy_markdown(text):
             while True:
                 end = text.find(delimiter, end)
                 if end < 0:
-                    return None
+                    if not broadcast:
+                        return None
+                    break
                 if end == 0 or text[end - 1] != '\\':
                     break
                 end += len(delimiter)
+            if end < 0:
+                out.append(delimiter); i += len(delimiter); continue
             content = text[i + len(delimiter):end]
             if delimiter == '```':
                 language = ''
@@ -124,6 +132,11 @@ def _legacy_markdown(text):
                 i += len(link[0]); continue
         out.append(html.escape(text[i])); i += 1
     return ''.join(out)
+
+
+def broadcast_html(text):
+    from utils.message_emojis import markdown_text
+    return markdown_text(text, lambda value: _legacy_markdown(value, broadcast=True))
 
 class _HTMLRenderer(HTMLParser):
     def __init__(self, ids):

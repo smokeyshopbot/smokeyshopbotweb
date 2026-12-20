@@ -81,7 +81,7 @@ def api_message(message, lang):
     return API_ERRORS_ES.get(message, message)
 
 
-CATALOG_TEXT = {'en': {'api_catalog_button': '📋 View API products',
+CATALOG_TEXT = {'en': {'api_catalog_button': 'View API products',
         'api_title_plain': 'Reseller API',
         'api_catalog_generate': 'Open /api and generate an API key before browsing API products.',
         'api_catalog_title': '📋 API products · Page {page}/{pages}',
@@ -93,7 +93,7 @@ CATALOG_TEXT = {'en': {'api_catalog_button': '📋 View API products',
         'api_catalog_empty': 'No API products match this search.',
         'api_catalog_refresh': '↻ Refresh',
         'channel_buy_product': '🛒 Buy this product'},
- 'es': {'api_catalog_button': '📋 Ver productos API',
+ 'es': {'api_catalog_button': 'Ver productos API',
         'api_title_plain': 'API para revendedores',
         'api_catalog_generate': 'Abre /api y genera una clave API antes de consultar los '
                                 'productos.',

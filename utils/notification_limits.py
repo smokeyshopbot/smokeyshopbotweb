@@ -28,6 +28,12 @@ RATE_CACHE_SECONDS = 2.0
 CHAT_INTERVAL_SECONDS = 1.05
 GROUP_INTERVAL_SECONDS = 3.1
 GLOBAL_KEY = "background_send_slot"
+# UTC tickets are shared between services. A late ticket is discarded instead
+# of being fired next to newer tickets. At 25/s, this window is < one slot.
+START_LAG = timedelta(milliseconds=24)
+INITIAL_LEAD = timedelta(milliseconds=110)
+_pause_lock = threading.Lock()
+_local_pauses = {}
 
 
 def validate_rate(value):
@@ -116,7 +122,7 @@ async def notifications_paused(database):
 async def pause_notifications(database, seconds):
     seconds = seconds.total_seconds() if isinstance(seconds, timedelta) else float(seconds)
     await database.delivery_control.update_one({"key": "telegram_pause"},
-        {"$max": {"until": now() + timedelta(seconds=max(1, seconds))}}, upsert=True)
+        {"$max": {"until": observe_pause(database, seconds)}}, upsert=True)
     return max(1, seconds)
 
 
@@ -147,12 +153,45 @@ def _chat_delay(row):
 def _global_reservation(row, count=1, rate=None):
     current = now()
     previous = row.get("next_at")
-    slot = max(current, utc(previous)) if previous else current
+    slot = utc(previous) if previous and utc(previous) >= current else current + INITIAL_LEAD
     if slot > current + timedelta(seconds=5):
         raise NotificationDeferred(0.1)
     query = {"key": GLOBAL_KEY, "next_at": previous} if previous else {
         "key": GLOBAL_KEY, "next_at": {"$exists": False}}
     return query, {"$set": {"next_at": slot + timedelta(seconds=count / (rate or BACKGROUND_MESSAGES_PER_SECOND))}}, slot
+
+
+def _block_size(rate):
+    # About half a second worth of tickets paid for by one Mongo CAS. The
+    # shared next_at still advances by exactly one interval for each ticket.
+    return max(4, min(16, (rate + 1) // 2))
+
+
+def observe_pause(database, seconds):
+    from utils.data_guard import raw_database
+    raw = raw_database(database)
+    until = now() + timedelta(seconds=max(1.0, float(seconds)))
+    with _pause_lock:
+        if len(_local_pauses) >= 128:
+            _local_pauses.clear()
+        row = _local_pauses.get(id(raw))
+        if row and row[0] is raw:
+            until = max(until, row[1])
+        _local_pauses[id(raw)] = (raw, until)
+    return until
+
+
+def local_pause(database):
+    from utils.data_guard import raw_database
+    raw = raw_database(database)
+    with _pause_lock:
+        row = _local_pauses.get(id(raw))
+        return pause_delay({'until': row[1]}) if row and row[0] is raw else 0.0
+
+
+def publish_pause(database, seconds):
+    database.delivery_control.update_one({"key": "telegram_pause"},
+        {"$max": {"until": observe_pause(database, seconds)}}, upsert=True)
 
 
 def _cooldown(chat_id, group):
@@ -177,16 +216,17 @@ def _reserve_start(database):
     with _ticket_lock:
         rate = effective_rate(database)
         tickets = _tickets(database)
-        while tickets and (tickets[0][0] < now() or tickets[0][1] != rate):
+        while tickets and (tickets[0][0] + START_LAG < now() or tickets[0][1] != rate):
             tickets.popleft()  # Unused old tickets cannot turn into a later burst.
         if tickets:
             return tickets.popleft()[0]
         for _ in range(50):
             row = database.delivery_control.find_one({"key": GLOBAL_KEY}) or {}
-            query, update, slot = _global_reservation(row, 4, rate)
+            count = _block_size(rate)
+            query, update, slot = _global_reservation(row, count, rate)
             try:
                 database.delivery_control.update_one(query, update, upsert=True)
-                tickets.extend((slot + timedelta(seconds=i / rate), rate) for i in range(1, 4))
+                tickets.extend((slot + timedelta(seconds=i / rate), rate) for i in range(1, count))
                 return slot
             except DuplicateKeyError:
                 continue
@@ -202,25 +242,58 @@ async def _reserve_start_async(database):
     lock, tickets = _async_ticket_pools.setdefault(key, (asyncio.Lock(), deque()))
     async with lock:
         rate = await effective_rate_async(database)
-        while tickets and (tickets[0][0] < now() or tickets[0][1] != rate):
+        while tickets and (tickets[0][0] + START_LAG < now() or tickets[0][1] != rate):
             tickets.popleft()
         if tickets:
             return tickets.popleft()[0]
         for _ in range(50):
             row = await database.delivery_control.find_one({"key": GLOBAL_KEY}) or {}
-            query, update, slot = _global_reservation(row, 4, rate)
+            count = _block_size(rate)
+            query, update, slot = _global_reservation(row, count, rate)
             try:
                 await database.delivery_control.update_one(query, update, upsert=True)
-                tickets.extend((slot + timedelta(seconds=i / rate), rate) for i in range(1, 4))
+                tickets.extend((slot + timedelta(seconds=i / rate), rate) for i in range(1, count))
                 return slot
             except DuplicateKeyError:
                 continue
         raise NotificationDeferred(0.1)
 
+def pace_transport(database, pause_loader=None, *, final_pause_loader=None, waited=None):
+    # Only durable job preparation runs before this gate. No per-message
+    # database writes should sit between the global slot and the HTTP request.
+    load = pause_loader or (lambda: database.delivery_control.find_one({"key": "telegram_pause"}))
+    finish = final_pause_loader or load
+    for _ in range(8):
+        delay = max(local_pause(database), pause_delay(load()))
+        if delay:
+            raise NotificationDeferred(delay)
+        slot = _reserve_start(database)
+        # Refresh a long reservation early enough to avoid a Mongo query in
+        # the final ticket window. The latest local 429 is checked every time.
+        while True:
+            delay = max(0.0, (slot - now()).total_seconds())
+            if not delay:
+                break
+            started = time.monotonic()
+            time.sleep(min(.14, delay))
+            if waited:
+                waited(time.monotonic() - started)
+            if now() < slot - timedelta(milliseconds=110):
+                paused = max(local_pause(database), pause_delay(load()))
+                if paused:
+                    raise NotificationDeferred(paused)
+        delay = max(local_pause(database), pause_delay(finish()))
+        if delay:
+            raise NotificationDeferred(delay)
+        if now() <= slot + START_LAG:
+            return
+    raise NotificationDeferred(.1)
+
+
 @contextmanager
-def notification_slot(database, chat_id, *, group=False, pause_loader=None, reservation=None):
+def notification_slot(database, chat_id, *, group=False, pause_loader=None, final_pause_loader=None, reservation=None, before_start=None, waited=None):
     """Keep one delivery in flight per chat; reserve a globally paced start."""
-    delay = pause_delay(pause_loader() if pause_loader else database.delivery_control.find_one({"key": "telegram_pause"}))
+    delay = max(local_pause(database), pause_delay(pause_loader() if pause_loader else database.delivery_control.find_one({"key": "telegram_pause"})))
     if delay:
         raise NotificationDeferred(delay)
     key, owner, entered = _chat_key(chat_id), uuid.uuid4().hex, False
@@ -236,13 +309,9 @@ def notification_slot(database, chat_id, *, group=False, pause_loader=None, rese
             row = database.delivery_control.find_one({"key": key}) or {}
             raise NotificationDeferred(_chat_delay(row)) from None
     try:
-        slot = _reserve_start(database)
-        delay = max(0.0, (slot - now()).total_seconds())
-        if delay:
-            time.sleep(delay)
-        delay = pause_delay(database.delivery_control.find_one({"key": "telegram_pause"}))
-        if delay:
-            raise NotificationDeferred(delay)
+        if before_start is not None and not before_start():
+            raise NotificationDeferred(.1)
+        pace_transport(database, pause_loader, final_pause_loader=final_pause_loader, waited=waited)
         if reservation is not None and not reservation.valid():
             raise NotificationDeferred(.1)
         entered = True
@@ -280,13 +349,29 @@ async def notification_slot_async(database, chat_id, *, group=False):
                 # A known cooldown needs one wait, not four MongoDB probes/second.
                 await asyncio.sleep(_chat_delay(row))
     try:
-        slot = await _reserve_start_async(database)
-        delay = max(0.0, (slot - now()).total_seconds())
-        if delay:
-            await asyncio.sleep(delay)
-        delay = pause_delay(await database.delivery_control.find_one({"key": "telegram_pause"}))
-        if delay:
-            raise NotificationDeferred(delay)
+        for _ in range(8):
+            delay = max(local_pause(database), pause_delay(await database.delivery_control.find_one({"key": "telegram_pause"})))
+            if delay:
+                raise NotificationDeferred(delay)
+            # The remote check happens before reserving a timed start so Mongo
+            # latency cannot turn multiple expired slots into a burst.
+            slot = await _reserve_start_async(database)
+            delay = max(0.0, (slot - now()).total_seconds())
+            while delay > .16:
+                await asyncio.sleep(.14)
+                paused = max(local_pause(database), pause_delay(await database.delivery_control.find_one({"key": "telegram_pause"})))
+                if paused:
+                    raise NotificationDeferred(paused)
+                delay = max(0.0, (slot - now()).total_seconds())
+            if delay:
+                await asyncio.sleep(delay)
+            delay = local_pause(database)
+            if delay:
+                raise NotificationDeferred(delay)
+            if now() <= slot + START_LAG:
+                break
+        else:
+            raise NotificationDeferred(.1)
         entered = True
         yield
     finally:

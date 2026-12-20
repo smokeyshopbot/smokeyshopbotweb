@@ -33,6 +33,7 @@ Admin Commands:
 from datetime import datetime, timezone
 import html
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from utils.button_styles import STYLE_BUY, styled_button
 from telegram.error import BadRequest, Forbidden
 from telegram.ext import ContextTypes
 from utils.messages import admin_commands_text, compact_blank_lines, md_code, telegram_id, order_amount_text, aggregate_amount_text
@@ -117,7 +118,7 @@ def _price_usdt(value) -> str:
 
 def _product_notify_markup(product: dict | None, product_name: str) -> InlineKeyboardMarkup:
     callback_data = f"product_id:{product.get('_id')}" if product and product.get("_id") else f"product:{product_name}"
-    return InlineKeyboardMarkup([[InlineKeyboardButton("🛒 Buy Now", callback_data=callback_data)]])
+    return InlineKeyboardMarkup([[styled_button("🛒 Buy Now", STYLE_BUY, callback_data=callback_data)]])
 
 
 def _parse_admin_id_csv(raw: str) -> set[int]:
@@ -1480,7 +1481,7 @@ async def cmd_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             await context.bot.send_message(
                 user_id,
-                f"📢 *Broadcast Message:*\n\n{message}",
+                message,
                 parse_mode="Markdown"
             )
             sent += 1
@@ -1497,7 +1498,7 @@ async def cmd_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 await context.bot.send_message(
                     user_id,
-                    f"📢 *Broadcast Message:*\n\n{message}",
+                    message,
                     parse_mode="Markdown"
                 )
                 sent += 1

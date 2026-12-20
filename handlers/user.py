@@ -18,6 +18,7 @@ import uuid
 import io
 from datetime import datetime, timezone
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from utils.button_styles import STYLE_BACK, STYLE_MENU, product_stock_count, product_stock_style, styled_button
 from telegram.ext import ContextTypes
 from telegram.error import BadRequest
 
@@ -337,7 +338,7 @@ def _preorder_is_open(product: dict, stock_count: int | None = None) -> bool:
 def _product_button_label(product: dict, payment_settings: dict | None = None, lang: str = "en") -> str:
     """Button label showing product price and stock available to new buyers."""
     payment_settings = payment_settings or {}
-    stock_count = int(product.get("available_stock", len(product.get("stock", []) or [])) or 0)
+    stock_count = product_stock_count(product)
     enabled = product.get("enabled", True)
     if not enabled:
         prefix = "🚫"
@@ -364,19 +365,21 @@ def _main_menu_keyboard(user_id: int, lang: str = "en") -> InlineKeyboardMarkup:
     """Builds the user-only main menu. Admin actions are handled in WebAdmin."""
     buttons = [
         [
-            InlineKeyboardButton(tr(lang, "btn_shop"), callback_data="nav:shop"),
-            InlineKeyboardButton(tr(lang, "btn_wallet"), callback_data="nav:wallet"),
+            styled_button(tr(lang, "btn_shop"), STYLE_MENU, callback_data="nav:shop"),
+            styled_button(tr(lang, "btn_wallet"), STYLE_MENU, callback_data="nav:wallet"),
         ],
-        [InlineKeyboardButton(tr(lang, "btn_topup"), callback_data="nav:loadwallet")],
+        [styled_button(tr(lang, "btn_topup"), STYLE_MENU, callback_data="nav:loadwallet")],
         [
-            InlineKeyboardButton(tr(lang, "btn_orders"), callback_data="nav:orders"),
-            InlineKeyboardButton(tr(lang, "btn_replacements"), callback_data="nav:replacements"),
+            styled_button(tr(lang, "btn_orders"), STYLE_MENU, callback_data="nav:orders"),
+            styled_button(tr(lang, "btn_replacements"), STYLE_MENU, callback_data="nav:replacements"),
         ],
-        [InlineKeyboardButton(tr(lang, "btn_favorites"), callback_data="nav:favorites")],
-        [InlineKeyboardButton(tr(lang, "btn_report"), callback_data="nav:report")],
-        [InlineKeyboardButton(tr(lang, "btn_commands"), callback_data="nav:commands")],
-        [InlineKeyboardButton(tr(lang, "btn_language"), callback_data="nav:language")],
-        [InlineKeyboardButton(tr(lang, "btn_support"), callback_data="nav:support")],
+        [styled_button(tr(lang, "btn_favorites"), STYLE_MENU, callback_data="nav:favorites")],
+        [
+            styled_button(tr(lang, "btn_report"), STYLE_MENU, callback_data="nav:report"),
+            styled_button(tr(lang, "btn_commands"), STYLE_MENU, callback_data="nav:commands"),
+        ],
+        [styled_button(tr(lang, "btn_language"), STYLE_MENU, callback_data="nav:language")],
+        [styled_button(tr(lang, "btn_support"), STYLE_MENU, callback_data="nav:support")],
     ]
     return InlineKeyboardMarkup(buttons)
 
@@ -386,12 +389,13 @@ def _main_menu_text(first_name: str, lang: str = "en") -> str:
 
 
 def _back_button(lang: str = "en") -> list[InlineKeyboardButton]:
-    return [InlineKeyboardButton(tr(lang, "btn_back"), callback_data="nav:back")]
+    return [styled_button(tr(lang, "btn_back"), STYLE_BACK, callback_data="nav:back")]
 
 
 def _product_list_keyboard(products: list[dict], payment_settings: dict | None = None, include_back: bool = True, lang: str = "en") -> InlineKeyboardMarkup:
     buttons = [
-        [InlineKeyboardButton(_product_button_label(p, payment_settings, lang), callback_data=_product_callback("product", p))]
+        [styled_button(_product_button_label(p, payment_settings, lang), product_stock_style(p),
+                       callback_data=_product_callback("product", p))]
         for p in products
     ]
     if include_back:
@@ -402,16 +406,16 @@ def _product_list_keyboard(products: list[dict], payment_settings: dict | None =
 def _product_buy_keyboard(back_to: str = "shop", lang: str = "en") -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if back_to == "favorites":
-        rows.append([InlineKeyboardButton(tr(lang, "btn_back_favorites"), callback_data="nav:favorites")])
+        rows.append([styled_button(tr(lang, "btn_back_favorites"), STYLE_BACK, callback_data="nav:favorites")])
     else:
-        rows.append([InlineKeyboardButton(tr(lang, "btn_back_shop"), callback_data="nav:shop")])
+        rows.append([styled_button(tr(lang, "btn_back_shop"), STYLE_BACK, callback_data="nav:shop")])
     rows.append(_back_button(lang))
     return InlineKeyboardMarkup(rows)
 
 
 def _favorite_button_label(product: dict, payment_settings: dict | None = None, is_favorite: bool = False, lang: str = "en") -> str:
     star = "⭐" if is_favorite else "☆"
-    stock_count = int(product.get("available_stock", len(product.get("stock", []) or [])) or 0)
+    stock_count = product_stock_count(product)
     if stock_count <= 0 and db.product_preorder_enabled(product):
         capacity = int(product.get("preorder_capacity_remaining", 0) or 0)
         stock_part = tr(lang, "stock_preorder_open", remaining=capacity) if capacity > 0 else tr(lang, "stock_preorder_full")
@@ -434,8 +438,9 @@ def _filter_favorite_products(products: list[dict], favorite_names: list[str] | 
 
 def _favorites_keyboard(favorite_products: list[dict], payment_settings: dict | None = None, lang: str = "en") -> InlineKeyboardMarkup:
     rows = [
-        [InlineKeyboardButton(
+        [styled_button(
             _favorite_button_label(p, payment_settings, True, lang),
+            product_stock_style(p),
             callback_data=_product_callback("favorite_buy", p)
         )]
         for p in favorite_products
@@ -448,13 +453,14 @@ def _favorites_keyboard(favorite_products: list[dict], payment_settings: dict | 
 def _favorites_edit_keyboard(products: list[dict], payment_settings: dict | None = None, favorite_names: list[str] | None = None, lang: str = "en") -> InlineKeyboardMarkup:
     favorite_set = _favorite_name_set(favorite_names)
     rows = [
-        [InlineKeyboardButton(
+        [styled_button(
             _favorite_button_label(p, payment_settings, str(p.get("name", "")).strip().lower() in favorite_set, lang),
+            product_stock_style(p),
             callback_data=_product_callback("fav", p)
         )]
         for p in products
     ]
-    rows.append([InlineKeyboardButton(tr(lang, "btn_back_favorites"), callback_data="nav:favorites")])
+    rows.append([styled_button(tr(lang, "btn_back_favorites"), STYLE_BACK, callback_data="nav:favorites")])
     rows.append(_back_button(lang))
     return InlineKeyboardMarkup(rows)
 
@@ -524,7 +530,7 @@ def _support_keyboard(include_back: bool = False, lang: str = "en") -> InlineKey
             label = tr(lang, "support_open") if len(supports) == 1 else tr(lang, "support_open_n", n=idx)
             buttons.append([InlineKeyboardButton(label, url=url)])
     if include_back:
-        buttons.append([InlineKeyboardButton(tr(lang, "btn_back"), callback_data="nav:back")])
+        buttons.append([styled_button(tr(lang, "btn_back"), STYLE_BACK, callback_data="nav:back")])
     return InlineKeyboardMarkup(buttons) if buttons else None
 
 
@@ -2035,7 +2041,7 @@ async def handle_favorite_button(update: Update, context: ContextTypes.DEFAULT_T
         if not product:
             await query.edit_message_text(
                 tr(lang, "product_not_found"),
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(tr(lang, "btn_back_favorites"), callback_data="nav:favorites")], _back_button(lang)])
+                reply_markup=InlineKeyboardMarkup([[styled_button(tr(lang, "btn_back_favorites"), STYLE_BACK, callback_data="nav:favorites")], _back_button(lang)])
             )
             return
         await _show_quantity_prompt(query, user_id, product_name, back_to="favorites")
@@ -2046,7 +2052,7 @@ async def handle_favorite_button(update: Update, context: ContextTypes.DEFAULT_T
             await query.answer(tr(lang, "favorite_unavailable"), show_alert=True)
             await query.edit_message_text(
                 tr(lang, "product_now_unavailable"),
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(tr(lang, "btn_back_favorites"), callback_data="nav:favorites")], _back_button(lang)])
+                reply_markup=InlineKeyboardMarkup([[styled_button(tr(lang, "btn_back_favorites"), STYLE_BACK, callback_data="nav:favorites")], _back_button(lang)])
             )
             return
 
