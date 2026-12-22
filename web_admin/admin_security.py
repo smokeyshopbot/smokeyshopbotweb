@@ -84,7 +84,10 @@ class AdminPathMiddleware:
                 return Response(json.dumps({'success': False, 'code': 'rate_limited', 'message': message}),
                     status=429, mimetype='application/json', headers={'Retry-After': str(delay), 'Cache-Control': 'no-store'})(environ, start_response)
         try:
-            settings = routing_settings(self.db)
+            if is_api and self.api_runtime is not None:
+                settings, environ['shop.buyer_api_config'] = self.api_runtime.request_settings()
+            else:
+                settings = routing_settings(self.db)
             is_customer = path == '/shop' or path.startswith('/shop/')
             customer_host = origin_hostname(settings['customer_site_url']) if settings.get('customer_site_url') else None
             actual_host = hostname(environ.get('HTTP_HOST'))

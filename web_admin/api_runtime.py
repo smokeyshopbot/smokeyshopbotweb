@@ -13,6 +13,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 
 from utils.data_guard import raw_database, work_guard
+from web_admin.domain_routing import ROUTING_READ_KEYS
 
 DEFAULTS = {
     'api_catalog_cache_seconds': '5',
@@ -21,6 +22,12 @@ DEFAULTS = {
     'api_key_requests_per_minute': '60',
     'api_ip_requests_per_minute': '180',
     'api_allow_legacy_query_keys': '1',
+}
+STATUS_KEY = 'buyer_api_status'
+_REQUEST_FIELDS = {
+    **{'value.' + key: 1 for key in ROUTING_READ_KEYS | DEFAULTS.keys() | {'enabled', 'version'}},
+    '_id': 0,
+    'key': 1,
 }
 _RUNTIMES = weakref.WeakSet()
 _REGISTRY_LOCK = threading.Lock()
@@ -78,13 +85,16 @@ class ReadCache:
                 self.loading.discard(key)
 
 
+def api_status_value(doc):
+    value = (doc or {}).get('value') or {}
+    return {'enabled': value.get('enabled') is not False, 'version': value.get('version', '')}
+
+
 class ApiRuntime:
     def __init__(self, db):
         self.db = db
-        self.settings_cache = ReadCache(1)
         self.catalog = ReadCache()
         self.sold_totals = ReadCache(1)
-        self.status_cache = ReadCache(1)
         self.limits_lock = threading.Lock()
         self.buckets = OrderedDict()
         self.blocks = OrderedDict()
@@ -96,26 +106,25 @@ class ApiRuntime:
             _RUNTIMES.add(self)
 
     def clear(self):
-        self.settings_cache.clear()
         self.catalog.clear()
-        self.status_cache.clear()
         with self.limits_lock:
             self.blocks.clear()
             self.buckets.clear()
 
-    def settings(self):
-        def load():
-            doc = self.db.settings.find_one({'key': 'secret_settings'},
-                {'value.' + key: 1 for key in DEFAULTS}) or {}
-            result = dict(DEFAULTS)
-            result.update({key: value for key, value in (doc.get('value') or {}).items() if key in DEFAULTS})
-            self.limit_settings = result
-            return result
-        return self.settings_cache.get('settings', 1, load)
-
-    def status(self):
-        from web_admin.api_maintenance import status
-        return self.status_cache.get('status', 1, lambda: status(self.db))
+    def request_settings(self):
+        # The API already verifies host routing live. Fetch API rules and the
+        # maintenance switch in that same query, without reading stored secrets.
+        docs = {}
+        with self.db.settings.find({'key': {'$in': ['secret_settings', STATUS_KEY]}}, _REQUEST_FIELDS) as cursor:
+            for doc in cursor:
+                docs.setdefault(doc['key'], doc)
+                if len(docs) == 2:
+                    break
+        saved = docs.get('secret_settings', {}).get('value') or {}
+        routing = {key: value for key, value in saved.items() if key in ROUTING_READ_KEYS}
+        limits = {key: saved.get(key, default) for key, default in DEFAULTS.items()}
+        self.limit_settings = limits
+        return routing, (limits, api_status_value(docs.get(STATUS_KEY)))
 
     def local_limit(self, identity, per_second, per_minute):
         """Token bucket plus memoized shared-limit rejections. No database I/O.

@@ -65,9 +65,12 @@ def register_buyer_api_routes(app, shop):
             g.buyer_api_lang = request.accept_languages.best_match(["en", "es"], default="en")
             try:
                 runtime = app.api_runtime
-                settings = runtime.settings()
+                config = request.environ.get('shop.buyer_api_config')
+                if config is None:
+                    _, config = runtime.request_settings()
+                settings, api_status = config
                 g.buyer_api_settings = settings
-                if not runtime.status()['enabled']:
+                if not api_status['enabled']:
                     message = ('La API está deshabilitada por mantenimiento hasta nuevo aviso.' if g.buyer_api_lang == 'es'
                                else 'The API is disabled for maintenance until further notice.')
                     return jsonify({'success': False, 'code': 'api_maintenance', 'retryable': True,
@@ -167,21 +170,21 @@ def register_buyer_api_routes(app, shop):
 
         def build_custom_prices():
             custom_prices = {}
-            for custom in app.db.user_product_prices.find({'user_id': int(user['user_id'])}):
+            for custom in app.db.user_product_prices.find({'user_id': int(user['user_id'])},
+                    {'_id': 0, 'product_key': 1, 'price_usdt': 1}):
                 if custom.get('product_key'):
                     custom_prices.setdefault(custom['product_key'], custom)
             return custom_prices
 
         def build_catalog():
+            products = shop.get_live_buyer_catalogue_products(app.db)
+            if not products:
+                return []
             custom_prices = runtime.catalog.get(('prices', user['user_id']), seconds, build_custom_prices)
-            products = runtime.catalog.get(('base',), seconds,
-                lambda: shop.get_products_with_availability(app.db, display_only=True))
-            # Lifetime totals do not need to rescan history every time stock refreshes.
+            # Cache prices and sales history separately from live local stock.
             sold_counts = runtime.sold_totals.get('delivered', 60 if seconds else 0, build_sold_totals)
             rows = []
             for product in products:
-                if product.get('api_enabled') is False:
-                    continue
                 priced = shop.product_effective_price(product, user,
                     custom_prices.get(shop.product_name_key(product['name']))) or product
                 price = round(max(0, shop.safe_float(priced.get('price_usdt'), 0)), 6)

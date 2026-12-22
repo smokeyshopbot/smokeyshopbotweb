@@ -4,16 +4,11 @@ from datetime import datetime, timezone
 
 from flask import flash, redirect, request, url_for
 from pymongo import ReturnDocument
-from web_admin.api_runtime import invalidate
+from web_admin.api_runtime import STATUS_KEY, api_status_value, invalidate
 from web_admin.delivery_queue import enqueue_job
 
-STATUS_KEY = 'buyer_api_status'
-
-
 def status(db):
-    doc = db.settings.find_one({'key': STATUS_KEY}) or {}
-    value = doc.get('value') or {}
-    return {'enabled': value.get('enabled') is not False, 'version': value.get('version', '')}
+    return api_status_value(db.settings.find_one({'key': STATUS_KEY}))
 
 
 def notice_text(enabled, language='en'):

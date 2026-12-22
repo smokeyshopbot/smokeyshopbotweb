@@ -9892,11 +9892,15 @@ def _product_stock_count_expr() -> dict[str, Any]:
     return {"$cond": [{"$isArray": "$stock"}, {"$size": "$stock"}, 0]}
 
 
-def _pending_stock_quantity_map(db) -> dict[str, int]:
-    rows = db.orders.aggregate([
+def _pending_stock_pipeline():
+    return [
         {"$match": {"status": "pending_stock"}},
         {"$group": {"_id": "$product_name", "total": {"$sum": {"$max": [0, {"$subtract": [{"$ifNull": ["$quantity", 1]}, {"$ifNull": ["$stock_reserved_quantity", 0]}]}]}}}},
-    ])
+    ]
+
+
+def _pending_stock_quantity_map(db) -> dict[str, int]:
+    rows = db.orders.aggregate(_pending_stock_pipeline())
     totals: dict[str, int] = {}
     for row in rows:
         key = product_name_key(row.get("_id"))
@@ -10012,6 +10016,53 @@ def get_low_stock_products(db, *, limit: int = 8) -> list[dict]:
     return rows
 
 
+def _catalogue_suppliers(db, products):
+    vendor_ids = {row['supplier_id'] for product in products
+                  for row in normalize_supplier_fallbacks(product) if ObjectId.is_valid(row['supplier_id'])}
+    if not vendor_ids:
+        return {}
+    vendors = {str(row['_id']): row for row in db.supplier_apis.find(
+        {'_id': {'$in': [ObjectId(value) for value in vendor_ids]}, 'enabled': {'$ne': False}},
+        {'base_url': 1, 'api_key': 1, 'legacy_query_auth': 1})}
+    for vendor in vendors.values():
+        _supplier_stock_future(vendor)
+    return vendors
+
+
+def get_live_buyer_catalogue_products(db) -> list[dict]:
+    """Fetch reseller product details and current local stock in one round trip."""
+    project = {key: 1 for key in (
+        "name", "api_product_id", "price_usdt", "price_group_prices", "sale", "created_at", "shop_order",
+        "description", "description_en", "description_es", "external_supplier_fallback_enabled", "supplier_fallbacks",
+    )}
+    project["actual_stock"] = _product_stock_count_expr()
+    # Read counts only, never the stock item arrays. Use the same pending-order
+    # subtraction as the main catalogue, without the admin/preorder queries.
+    rows = db.products.aggregate([
+        {"$match": {"$or": [{"enabled": True}, {"enabled": {"$exists": False}}], "api_enabled": {"$ne": False}}},
+        {"$project": project},
+        {"$unionWith": {"coll": "orders", "pipeline": [
+            *_pending_stock_pipeline(), {"$project": {"pending_quantity": "$total"}},
+        ]}},
+    ])
+    products, pending = [], {}
+    for row in rows:
+        if "pending_quantity" in row:
+            key = product_name_key(row.get("_id"))
+            if key:
+                pending[key] = pending.get(key, 0) + int(row["pending_quantity"] or 0)
+        else:
+            products.append(row)
+    suppliers = _catalogue_suppliers(db, products)
+    for product in products:
+        # Supplier stock still uses its existing nonblocking display snapshot.
+        vendor_stock = (get_external_supplier_available_stock(db, product, _suppliers=suppliers, display_only=True)
+                        if suppliers else 0)
+        committed = pending.get(product_name_key(product.get("name")), 0)
+        product["available_stock"] = max(0, int(product["actual_stock"]) + vendor_stock - committed)
+    return sort_products_for_shop(products)
+
+
 def get_products_with_availability(
     db,
     include_disabled: bool = False,
@@ -10028,12 +10079,7 @@ def get_products_with_availability(
     products = sort_products_for_shop(_products_with_stock_counts(db, query, include_stock_items=include_stock_items))
     pending_by_product = _pending_stock_quantity_map(db)
     active_backorder_by_product = _active_preorder_backorder_quantity_map(db)
-    vendor_ids = {row['supplier_id'] for product in products
-                  for row in normalize_supplier_fallbacks(product) if ObjectId.is_valid(row['supplier_id'])}
-    vendors = {str(row['_id']): row for row in db.supplier_apis.find(
-        {'_id': {'$in': [ObjectId(value) for value in vendor_ids]}, 'enabled': {'$ne': False}})} if vendor_ids else {}
-    for vendor in vendors.values():
-        _supplier_stock_future(vendor)
+    vendors = _catalogue_suppliers(db, products)
     vendor_deadline = time.monotonic() + 3.5
     default_threshold = max(1, get_runtime_int(db, "low_stock_alert_threshold", LOW_STOCK_ALERT_THRESHOLD))
     for product in products:

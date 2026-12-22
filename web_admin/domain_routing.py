@@ -8,6 +8,7 @@ from utils.buyer_api_settings import normalize_endpoint_url
 DEFAULTS = {"admin_panel_url": "", "domain_separation_enabled": "0"}
 DOMAIN_KEYS = frozenset((*DEFAULTS, "buyer_api_endpoint_url"))
 ROUTING_KEYS = DOMAIN_KEYS | {"admin_panel_path"}
+ROUTING_READ_KEYS = ROUTING_KEYS | {"customer_site_enabled", "customer_site_url"}
 RECOVERY_ENV = "ADMIN_DOMAIN_SEPARATION_DISABLED"
 
 
@@ -57,5 +58,5 @@ def validate_settings(settings):
 
 def routing_settings(db):
     doc = db.settings.find_one({"key": "secret_settings"},
-                               {"value." + key: 1 for key in ROUTING_KEYS | {'customer_site_enabled', 'customer_site_url'}}) or {}
+                               {"value." + key: 1 for key in ROUTING_READ_KEYS}) or {}
     return doc.get("value") or {}
