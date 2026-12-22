@@ -53,7 +53,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import requests
 from utils.premium_emojis import DEFAULTS as EMOJI_DEFAULTS, EMOJI_CHOICES, mapping as premium_mapping, form_settings as premium_form_settings, transform_payload, emoji_rejected, plain_product_payload, multipart_data, file_positions, rewind_files, broadcast_html
-from utils.message_emojis import TOKEN as MESSAGE_EMOJI_TOKEN, plain_text as message_emoji_text, validate as validate_message_emojis
+from utils.message_emojis import TOKEN as MESSAGE_EMOJI_TOKEN, bare_emoji_ids, plain_text as message_emoji_text, validate as validate_message_emojis
 from bson import ObjectId
 from web_admin.vendor_catalog import register_vendor_catalog_routes
 from web_admin.group_announcements import DEFAULTS as GROUP_DEFAULTS, BOOL_KEYS as GROUP_BOOL_KEYS, validate as validate_group_announcements, enqueue_notice
@@ -6168,6 +6168,11 @@ def register_routes(app: Flask) -> None:
             "notification": {"notification_type": "broadcast", "notification_batch_id": new_notification_batch_id("broadcast"),
                 "notification_title": "Broadcast", "notification_source": "web_admin_broadcast"}}
         upload = request.files.get('image')
+        if not upload or not upload.filename:
+            if any(text and bare_emoji_ids('sendMessage', {'text': text}) and not broadcast_images.has_message_text(text)
+                    for text in (message_en, message_es)):
+                flash('Add some text or a fallback emoji so the broadcast can still be sent without Premium.', 'error')
+                return redirect(url_for('broadcast_form'))
         if upload and upload.filename:
             try:
                 payload['texts'] = {lang: broadcast_images.format_caption(text) if text else ''
@@ -11698,39 +11703,45 @@ def _telegram_http_result(method, payload, files=None, *, broadcast_context=None
             metrics = getattr(g, 'delivery_metrics', None)
             return metrics.timed_http(request_now) if metrics and which == method and which.startswith('send') else request_now()
 
-        rendered, changed = transform_payload(method, payload, settings)
         positions = file_positions(files)
-        if files and positions is None:
-            rendered, changed = plain_product_payload(method, payload), False
         expected_emojis = 0
         looked_up_emoji = False
         output_field = 'caption' if method == 'sendPhoto' else 'text'
         entity_field = 'caption_entities' if output_field == 'caption' else 'entities'
+
+        def fetch(ids):
+            nonlocal looked_up_emoji
+            looked_up_emoji = True
+            response = post('getCustomEmojiStickers', json={'custom_emoji_ids': ids}, timeout=(2, 2))
+            if response.status_code == 429 and getattr(g, 'delivery_pace_again', None):
+                from utils.notification_limits import publish_pause
+                try:
+                    delay = (response.json().get('parameters') or {}).get('retry_after', 2)
+                    delay = float(delay)
+                except (ValueError, TypeError, AttributeError):
+                    delay = 2
+                publish_pause(current_app.db, delay)
+                snapshot = getattr(g, 'delivery_snapshot', None)
+                if snapshot:
+                    snapshot.invalidate(('pause',))
+            if response.ok and response.content:
+                metadata = response.json()
+                if isinstance(metadata, dict) and metadata.get('ok'):
+                    return metadata.get('result')
+            return None
+
+        if files and positions is None:
+            rendered, changed = plain_product_payload(method, payload), False
+        else:
+            bases = {}
+            if str(settings.get('premium_emojis_enabled', '0')) in {'1', 'True'}:
+                ids = bare_emoji_ids(method, payload)
+                if ids:
+                    bases = current_app.extensions['broadcast_emojis'].base_emojis(ids, token, fetch)
+            rendered, changed = transform_payload(method, payload, settings, emoji_bases=bases)
         if broadcast_context is not None and changed and rendered.get('parse_mode') == 'HTML':
             batch, target = broadcast_context
             emoji_cache = current_app.extensions['broadcast_emojis']
-
-            def fetch(ids):
-                nonlocal looked_up_emoji
-                looked_up_emoji = True
-                response = post('getCustomEmojiStickers', json={'custom_emoji_ids': ids}, timeout=(2, 2))
-                if response.status_code == 429 and getattr(g, 'delivery_pace_again', None):
-                    from utils.notification_limits import publish_pause
-                    try:
-                        delay = (response.json().get('parameters') or {}).get('retry_after', 2)
-                        delay = float(delay)
-                    except (ValueError, TypeError, AttributeError):
-                        delay = 2
-                    publish_pause(current_app.db, delay)
-                    snapshot = getattr(g, 'delivery_snapshot', None)
-                    if snapshot:
-                        snapshot.invalidate(('pause',))
-                if response.ok and response.content:
-                    metadata = response.json()
-                    if isinstance(metadata, dict) and metadata.get('ok'):
-                        return metadata.get('result')
-                return None
-
             text, expected_emojis, missing = emoji_cache.prepare(rendered[output_field], token, fetch)
             rendered = {**rendered, output_field: text}
             changed = bool(expected_emojis)

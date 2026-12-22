@@ -241,7 +241,7 @@ def _transform_standard_payload(method, data, settings):
         payload['media'] = media
     return (payload, True) if changed else (data, False)
 
-def transform_payload(method, data, settings):
+def transform_payload(method, data, settings, *, emoji_bases=None):
     if method not in OUTPUT_METHODS:
         return data, False
     from utils.product_emojis import render_payload
@@ -249,7 +249,7 @@ def transform_payload(method, data, settings):
     enabled = str(settings.get('premium_emojis_enabled', '0')) in {'1', 'True'}
     converter = lambda text: markdown_text(text, _legacy_markdown)
     prepared, product_changed = render_payload(data, enabled, converter)
-    prepared, message_changed = render_message_emojis(method, prepared, enabled, converter)
+    prepared, message_changed = render_message_emojis(method, prepared, enabled, converter, bases=emoji_bases)
     rendered, standard_changed = _transform_standard_payload(method, prepared, settings)
     return rendered, product_changed or message_changed or standard_changed
 

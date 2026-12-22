@@ -517,7 +517,7 @@ item 2"></textarea>
 <section class="panel">
   <h2>Product details</h2>
   <p class="muted">Descriptions appear in a Telegram quote panel with bold text after users tap the product. Write plain text and keep any line breaks you want to show. Telegram controls the panel colors.</p>
-  <p class="muted">Use Insert premium emoji to add a custom emoji with any normal fallback emoji. It follows the premium emoji setting.</p>
+  <p class="muted">Use Insert premium emoji to add a custom emoji. Add a fallback only if you want a normal emoji when Premium is unavailable.</p>
   <form method="post" action="{{ url_for('update_product_description', name=product.name) }}" class="stacked-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="product-details-warranty-row">

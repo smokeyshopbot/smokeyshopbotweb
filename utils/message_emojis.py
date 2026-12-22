@@ -13,7 +13,7 @@ EMOJI_PATTERN = (r'(?:\U0001f3f4[\U000e0020-\U000e007e]{1,16}\U000e007f|'
                  r'[\U0001f1e6-\U0001f1ff]{2}|[#*0-9]\ufe0f?\u20e3|'
                  + _ATOM + r'(?:\u200d' + _ATOM + r')*)')
 EMOJI = re.compile(EMOJI_PATTERN)
-TOKEN = re.compile(r'\[\[emoji:([1-9][0-9]{0,19})\|(' + EMOJI_PATTERN + r')\]\]', re.I)
+TOKEN = re.compile(r'\[\[emoji:([1-9][0-9]{0,19})(?:\|(' + EMOJI_PATTERN + r')?)?\]\]', re.I)
 
 
 def is_emoji(value):
@@ -37,15 +37,49 @@ def markdown_text(text, converter):
     return re.sub(re.escape(prefix) + r'(\d+)\ue101', lambda hit: tokens[int(hit[1])], converted)
 
 
+def _replacement_end(text, hit, replacement):
+    end = hit.end()
+    if (not replacement and text[end:end + 1] == ' '
+            and (hit.start() == 0 or text[hit.start() - 1].isspace())):
+        end += 1  # Remove the separator left by an omitted emoji.
+    return end
+
+
+def _replace_tokens(text, replace):
+    parts, cursor = [], 0
+    for hit in TOKEN.finditer(text):
+        replacement = replace(hit)
+        parts.extend((text[cursor:hit.start()], replacement))
+        cursor = _replacement_end(text, hit, replacement)
+    parts.append(text[cursor:])
+    return ''.join(parts)
+
+
 def plain_text(value):
-    return TOKEN.sub(lambda hit: hit[2], str(value or ''))
+    return _replace_tokens(str(value or ''), lambda hit: hit[2] or '')
+
+
+def bare_emoji_ids(method, data):
+    """IDs that need Telegram's base emoji for a text entity, not a button icon."""
+    def item_value(item, field):
+        if hasattr(item, 'to_dict'):
+            item = item.to_dict()
+        return item.get(field) if isinstance(item, dict) else item
+
+    texts = [data.get('text'), data.get('caption'), data.get('question')]
+    if method == 'sendPoll':
+        texts.extend(item_value(item, 'text') for item in data.get('options') or [])
+    if method == 'sendMediaGroup':
+        texts.extend(item_value(item, 'caption') for item in data.get('media') or [])
+    return {hit[1] for text in texts if isinstance(text, str)
+            for hit in TOKEN.finditer(text) if not hit[2]}
 
 
 def validate(value, *, max_icons=None):
     text = str(value or '')
     if re.search(r'\[\[emoji:', TOKEN.sub('', text), re.I):
         raise ValueError('Invalid premium emoji placeholder. Use Insert premium emoji to add it again.')
-    if any(not is_emoji(hit[2]) for hit in TOKEN.finditer(text)):
+    if any(hit[2] and not is_emoji(hit[2]) for hit in TOKEN.finditer(text)):
         raise ValueError('Invalid premium emoji placeholder. Paste exactly one normal fallback emoji.')
     if max_icons is not None and len(TOKEN.findall(text)) > max_icons:
         raise ValueError('Each poll answer supports one premium emoji. Questions and broadcasts can contain several.')
@@ -56,10 +90,15 @@ def units(value):
     return len(value.encode('utf-16-le')) // 2
 
 
+def _glyph(hit, enabled, bases):
+    return hit[2] or (bases.get(hit[1]) if enabled else None) or ''
+
+
 class _HTMLRenderer(HTMLParser):
-    def __init__(self, enabled):
+    def __init__(self, enabled, bases):
         super().__init__(convert_charrefs=False)
         self.enabled = enabled
+        self.bases = bases
         self.parts = []
         self.protected = []
         self.changed = False
@@ -79,18 +118,19 @@ class _HTMLRenderer(HTMLParser):
             self.parts.append(data)
             return
         def replace(hit):
-            if self.enabled:
+            glyph = _glyph(hit, self.enabled, self.bases)
+            if self.enabled and glyph:
                 self.changed = True
-                return '<tg-emoji emoji-id="' + hit[1] + '">' + hit[2] + '</tg-emoji>'
-            return hit[2]
-        self.parts.append(TOKEN.sub(replace, data))
+                return '<tg-emoji emoji-id="' + hit[1] + '">' + glyph + '</tg-emoji>'
+            return glyph
+        self.parts.append(_replace_tokens(data, replace))
 
     def handle_entityref(self, name): self.parts.append('&' + name + ';')
     def handle_charref(self, name): self.parts.append('&#' + name + ';')
     def handle_comment(self, data): self.parts.append('<!--' + data + '-->')
 
 
-def _text(payload, key, entity_key, enabled, markdown_converter, parse_key='parse_mode'):
+def _text(payload, key, entity_key, enabled, markdown_converter, bases, parse_key='parse_mode'):
     text = payload.get(key)
     if not isinstance(text, str) or not TOKEN.search(text):
         return False
@@ -106,7 +146,7 @@ def _text(payload, key, entity_key, enabled, markdown_converter, parse_key='pars
         payload[parse_key] = 'HTML'
         mode = 'html'
     if mode == 'html' and not original:
-        renderer = _HTMLRenderer(enabled)
+        renderer = _HTMLRenderer(enabled, bases)
         renderer.feed(text)
         renderer.close()
         payload[key] = ''.join(renderer.parts)
@@ -119,19 +159,20 @@ def _text(payload, key, entity_key, enabled, markdown_converter, parse_key='pars
     parts, replacements, emojis = [], [], []
     cursor = offset = 0
     for hit in TOKEN.finditer(text):
-        start, end = units(text[:hit.start()]), units(text[:hit.end()])
-        if any(start < b and end > a for a, b in protected):
+        start, token_end = units(text[:hit.start()]), units(text[:hit.end()])
+        if any(start < b and token_end > a for a, b in protected):
             continue
         piece = text[cursor:hit.start()]
         parts.append(piece)
         offset += units(piece)
-        fallback = hit[2]
-        if enabled:
-            emojis.append({'type': 'custom_emoji', 'offset': offset, 'length': units(fallback), 'custom_emoji_id': hit[1]})
-        replacements.append((start, end, units(fallback)))
-        parts.append(fallback)
-        offset += units(fallback)
-        cursor = hit.end()
+        glyph = _glyph(hit, enabled, bases)
+        length = units(glyph)
+        if enabled and glyph:
+            emojis.append({'type': 'custom_emoji', 'offset': offset, 'length': length, 'custom_emoji_id': hit[1]})
+        cursor = _replacement_end(text, hit, glyph)
+        replacements.append((start, units(text[:cursor]), length))
+        parts.append(glyph)
+        offset += length
     parts.append(text[cursor:])
     def position(value):
         delta = 0
@@ -158,7 +199,7 @@ def _text(payload, key, entity_key, enabled, markdown_converter, parse_key='pars
     return bool(emojis)
 
 
-def render_payload(method, data, enabled, markdown_converter):
+def render_payload(method, data, enabled, markdown_converter, *, bases=None):
     # The original payload remains reusable for queue retries and live toggles.
     def contains(value):
         if isinstance(value, str):
@@ -173,9 +214,10 @@ def render_payload(method, data, enabled, markdown_converter):
     if not contains(data):
         return data, False
     payload = dict(data)
+    bases = bases or {}
     changed = False
-    changed |= _text(payload, 'text', 'entities', enabled, markdown_converter)
-    changed |= _text(payload, 'caption', 'caption_entities', enabled, markdown_converter)
+    changed |= _text(payload, 'text', 'entities', enabled, markdown_converter, bases)
+    changed |= _text(payload, 'caption', 'caption_entities', enabled, markdown_converter, bases)
     markup = payload.get('reply_markup')
     if hasattr(markup, 'to_dict'):
         markup = markup.to_dict()
@@ -191,25 +233,26 @@ def render_payload(method, data, enabled, markdown_converter):
                 first = TOKEN.search(text)
                 if not first:
                     continue
-                if enabled and not button.get('icon_custom_emoji_id'):
+                if enabled and not button.get('icon_custom_emoji_id') and plain_text(text).strip():
                     button['icon_custom_emoji_id'] = first[1]
                     text = text[:first.start()] + text[first.end():]
                     changed = True
-                button['text'] = re.sub(r' {2,}', ' ', plain_text(text)).strip() or first[2]
+                # Telegram requires a label. Poll options have their own text.
+                button['text'] = re.sub(r' {2,}', ' ', plain_text(text)).strip() or first[2] or '…'
         payload['reply_markup'] = markup
     if method == 'sendPoll':
-        changed |= _text(payload, 'question', 'question_entities', enabled, markdown_converter, 'question_parse_mode')
+        changed |= _text(payload, 'question', 'question_entities', enabled, markdown_converter, bases, 'question_parse_mode')
         options = []
         for raw in payload.get('options', []):
             option = raw.to_dict() if hasattr(raw, 'to_dict') else dict(raw) if isinstance(raw, dict) else {'text': raw}
-            changed |= _text(option, 'text', 'text_entities', enabled, markdown_converter, 'text_parse_mode')
+            changed |= _text(option, 'text', 'text_entities', enabled, markdown_converter, bases, 'text_parse_mode')
             options.append(option)
         payload['options'] = options
     if method == 'sendMediaGroup':
         media = []
         for raw in payload.get('media', []):
             item = raw.to_dict() if hasattr(raw, 'to_dict') else dict(raw)
-            changed |= _text(item, 'caption', 'caption_entities', enabled, markdown_converter)
+            changed |= _text(item, 'caption', 'caption_entities', enabled, markdown_converter, bases)
             media.append(item)
         payload['media'] = media
     return payload, changed

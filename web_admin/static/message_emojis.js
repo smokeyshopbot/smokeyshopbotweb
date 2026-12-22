@@ -8,15 +8,15 @@
   const atom = String.raw`\p{Extended_Pictographic}[\uFE0E\uFE0F]?[\u{1F3FB}-\u{1F3FF}]?`;
   const emoji = new RegExp(String.raw`^(?:\u{1F3F4}[\u{E0020}-\u{E007E}]{1,16}\u{E007F}|[\u{1F1E6}-\u{1F1FF}]{2}|[#*0-9]\uFE0F?\u20E3|` + atom + String.raw`(?:\u200D` + atom + ')*)$', 'u');
   const isEmoji = value => value.length <= 64 && emoji.test(value);
-  const token = /\[\[emoji:([1-9][0-9]{0,19})\|([^\[\]\r\n|]+)\]\]/gi;
+  const token = /\[\[emoji:([1-9][0-9]{0,19})(?:\|([^\[\]\r\n|]*))?\]\]/gi;
   let target = null, start = 0, end = 0;
 
   function check(value, field) {
     let icons = 0, invalid = false;
     const visible = value.replace(token, (all, emojiId, normal) => {
       icons += 1;
-      if (!isEmoji(normal)) invalid = true;
-      return normal;
+      if (normal && !isEmoji(normal)) invalid = true;
+      return normal || '';
     });
     if (invalid || /\[\[emoji:/i.test(visible)) {
       return 'Invalid premium emoji placeholder. Use Insert premium emoji to add it again.';
@@ -63,8 +63,8 @@
     const identifier = id.value.trim();
     let problem = /^[1-9][0-9]{0,19}$/.test(identifier) ? '' : 'Enter a numeric Telegram emoji ID, up to 20 digits.';
     const normal = fallback.value.trim();
-    if (!problem && !isEmoji(normal)) problem = 'Paste exactly one normal fallback emoji.';
-    const placeholder = '[[emoji:' + identifier + '|' + normal + ']]';
+    if (!problem && normal && !isEmoji(normal)) problem = 'Paste one normal fallback emoji or leave it blank.';
+    const placeholder = '[[emoji:' + identifier + (normal ? '|' + normal : '') + ']]';
     if (!problem) problem = check(target.value.slice(0, start) + placeholder + target.value.slice(end), target);
     if (problem) {
       error.textContent = problem;
@@ -73,6 +73,7 @@
     }
     target.setRangeText(placeholder, start, end, 'end');
     target.dispatchEvent(new Event('input', {bubbles: true}));
+    fallback.value = '';
     close();
   });
 

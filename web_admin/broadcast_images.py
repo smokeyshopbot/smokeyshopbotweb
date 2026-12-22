@@ -57,9 +57,19 @@ class _CaptionLength(HTMLParser):
     def __init__(self):
         super().__init__()
         self.length = 0
+        self.visible = False
 
     def handle_data(self, text):
         self.length += units(text)
+        self.visible |= bool(text.strip())
+
+
+def has_message_text(text):
+    counter = _CaptionLength()
+    plain = plain_product_payload('sendMessage', {'text': broadcast_html(text), 'parse_mode': 'HTML'})
+    counter.feed(plain['text'])
+    counter.close()
+    return counter.visible
 
 
 def format_caption(text):

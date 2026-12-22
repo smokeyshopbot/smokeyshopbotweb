@@ -67,7 +67,7 @@ class BroadcastEmojis:
         ids = {match[1] for match in TAG.finditer(text)}
         if not ids:
             return text, 0, 0
-        known = self._metadata(sha256(token.encode()).digest(), ids, fetch)
+        known = self.base_emojis(ids, token, fetch)
         expected = 0
 
         def replace(match):
@@ -82,6 +82,9 @@ class BroadcastEmojis:
             return f'<tg-emoji emoji-id="{identifier}">{html.escape(base)}</tg-emoji>'
 
         return TAG.sub(replace, text), expected, sum(base is None for base in known.values())
+
+    def base_emojis(self, ids, token, fetch):
+        return self._metadata(sha256(token.encode()).digest(), ids, fetch) if ids else {}
 
     def warn_once(self, logger, batch, target, event, message, *args):
         key = (batch, target, event)
